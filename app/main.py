@@ -40,7 +40,7 @@ cors_origins = [
     # "https://your-api-domain.com",
 ]
 
-# Add CORS middleware
+# Add CORS  middleware
 if settings.frontend_url and settings.frontend_url not in cors_origins:
     cors_origins.append(settings.frontend_url.rstrip("/"))
 
