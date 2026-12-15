@@ -8,6 +8,11 @@ from app.models.bid import ProviderBid, BidStatus
 from app.models.rating import Rating
 from app.models.pricing import ServicePricingRange
 from app.models.notification import Notification, NotificationType
+from app.models.business import Business, BusinessEmployee, EmployeeInvitation
+from app.models.payment import Payment, PaymentEvent, Refund, Dispute, Payout
+from app.models.referral import Influencer, ReferralAttribution, ReferralCommission
+from app.models.chat import Conversation, Message
+from app.models.ops import EmailLog, AuditLog, AuthToken, PlatformSetting, ScreeningRecord, SavedAddress
 
 __all__ = [
     "User",
@@ -28,4 +33,23 @@ __all__ = [
     "ServicePricingRange",
     "Notification",
     "NotificationType",
+    "Business",
+    "BusinessEmployee",
+    "EmployeeInvitation",
+    "Payment",
+    "PaymentEvent",
+    "Refund",
+    "Dispute",
+    "Payout",
+    "Influencer",
+    "ReferralAttribution",
+    "ReferralCommission",
+    "Conversation",
+    "Message",
+    "EmailLog",
+    "AuditLog",
+    "AuthToken",
+    "PlatformSetting",
+    "ScreeningRecord",
+    "SavedAddress",
 ]

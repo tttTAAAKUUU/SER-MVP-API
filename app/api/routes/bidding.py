@@ -5,11 +5,13 @@ from sqlalchemy.future import select
 from decimal import Decimal
 
 from app.db.database import get_db
-from app.models.booking import Booking, BidStatus  # Booking's bidding status
-from app.models.bid import ProviderBid, BidStatus as ProviderBidStatus  # Provider's bid status
+from app.models.booking import Booking, BidStatus, BookingStatus
+from app.models.bid import ProviderBid, BidStatus as ProviderBidStatus
 from app.models.service import Service, ServiceCategory
 from app.models.provider import ProviderProfile, ProviderService
+from app.models.business import Business
 from app.models.user import User
+from app.models.referral import ReferralAttribution
 from app.schemas.bid import (
     ProviderBidRequest,
     ProviderBidResponse,
@@ -20,6 +22,12 @@ from app.schemas.bid import (
 from app.services.pricing_engine import pricing_engine
 from app.services.request_matching import request_matcher
 from app.services.notification_service import notification_service
+from app.services.eligibility import eligible_requests, is_verified, profile_for_user, service_ids_for_provider
+from app.services.payments import payment_service
+from app.services.referrals import schedule_commission
+from app.core.config import settings
+from app.core.deps import get_current_user, require_verified
+from app.api.routes.bookings import get_current_customer
 
 router = APIRouter(prefix="/bookings", tags=["bidding"])
 
@@ -130,9 +138,12 @@ async def place_bid(
     booking_id: int,
     request: ProviderBidRequest,
     db: AsyncSession = Depends(get_db),
-    # In real impl, current_user would be injected
+    current_user: User = Depends(get_current_user),
 ):
-    """Provider places a bid on a booking request"""
+    """Provider or verified business places one active bid."""
+    require_verified(current_user)
+    if not (current_user.has_role("PROVIDER") or current_user.has_role("BUSINESS")):
+        raise HTTPException(status_code=403, detail="Only providers can bid")
     # Get booking
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
@@ -141,7 +152,7 @@ async def place_bid(
         raise HTTPException(status_code=404, detail="Booking not found")
     
     # Check booking is open for bids
-    if booking.bid_status != BidStatus.OPEN_FOR_BIDS:
+    if booking.bid_status not in (BidStatus.OPEN_FOR_BIDS, BidStatus.BIDS_RECEIVED):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Booking is not open for bids"
@@ -184,8 +195,30 @@ async def place_bid(
                 detail=f"Bid price must be between R{price_range.min_price} and R{price_range.max_price}"
             )
     
-    # For now, assume provider_id = 1 (mock) - in real impl would be from auth
-    provider_id = 1
+    provider_id = current_user.id
+    if current_user.has_role("PROVIDER"):
+        profile = await profile_for_user(db, current_user.id)
+        if not is_verified(profile):
+            raise HTTPException(status_code=403, detail="Unverified providers cannot bid")
+        if booking.service_id not in await service_ids_for_provider(db, current_user.id):
+            raise HTTPException(status_code=403, detail="This request is outside your services")
+    else:
+        result = await db.execute(select(Business).where(Business.owner_user_id == current_user.id))
+        business = result.scalar_one_or_none()
+        if not business or business.kyb_status != "VERIFIED":
+            raise HTTPException(status_code=403, detail="Unverified businesses cannot accept jobs")
+        if booking.category_id not in (business.category_ids or []):
+            raise HTTPException(status_code=403, detail="This request is outside your services")
+
+    existing = await db.execute(
+        select(ProviderBid).where(
+            ProviderBid.booking_id == booking_id,
+            ProviderBid.provider_id == provider_id,
+            ProviderBid.status == ProviderBidStatus.PENDING,
+        )
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="You already have an active bid on this request")
     
     # Create bid
     bid = ProviderBid(
@@ -193,6 +226,7 @@ async def place_bid(
         provider_id=provider_id,
         bid_price=str(bid_price),
         bid_message=request.bid_message,
+        estimated_duration_minutes=request.estimated_duration_minutes,
         status=ProviderBidStatus.PENDING,
     )
     
@@ -209,12 +243,16 @@ async def place_bid(
 
 
 @router.get("/{booking_id}/bids", response_model=list[BidWithProviderResponse])
-async def get_booking_bids(booking_id: int, db: AsyncSession = Depends(get_db)):
+async def get_booking_bids(
+    booking_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Get all bids for a booking (customer view)"""
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
     
-    if not booking:
+    if not booking or (booking.customer_id != current_user.id and not current_user.has_role("ADMIN")):
         raise HTTPException(status_code=404, detail="Booking not found")
     
     # Get all pending bids
@@ -235,7 +273,7 @@ async def get_booking_bids(booking_id: int, db: AsyncSession = Depends(get_db)):
         
         # Get provider profile
         result = await db.execute(
-            select(ProviderProfile).where(ProviderProfile.provider_id == bid.provider_id)
+            select(ProviderProfile).where(ProviderProfile.user_id == bid.provider_id)
         )
         profile = result.scalar_one_or_none()
         
@@ -263,16 +301,16 @@ async def get_booking_bids(booking_id: int, db: AsyncSession = Depends(get_db)):
 async def select_bid(
     booking_id: int,
     provider_id: int,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_customer),
 ):
-    """Customer selects a provider's bid"""
+    """Customer selects a provider's bid and opens checkout."""
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
     
-    if not booking:
+    if not booking or booking.customer_id != current_user.id:
         raise HTTPException(status_code=404, detail="Booking not found")
-    
-    # Check that booking is in correct state
+    require_verified(current_user)
     if booking.bid_status not in [BidStatus.OPEN_FOR_BIDS, BidStatus.BIDS_RECEIVED]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -313,17 +351,27 @@ async def select_bid(
     
     # Update booking
     booking.provider_id = provider_id
+    booking.status = BookingStatus.CUSTOMER_SELECTED
     booking.bid_status = BidStatus.PROVIDER_SELECTED
     booking.final_price = selected_bid.bid_price
-    
-    # Recalculate commission based on final bid price
+    provider_user_row = await db.get(User, provider_id)
+    business_row = await db.execute(select(Business).where(Business.owner_user_id == provider_id))
+    business = business_row.scalar_one_or_none()
+    if business:
+        booking.business_id = business.id
+    percent = Decimal(settings.business_commission_percent if business else settings.independent_commission_percent)
     bid_price = Decimal(selected_bid.bid_price)
-    commission_percent = Decimal(booking.commission_percent or "18")
-    commission_amount = bid_price * (commission_percent / Decimal("100"))
-    provider_gross = bid_price - commission_amount
-    
-    booking.commission_amount = str(commission_amount.quantize(Decimal("0.01")))
-    booking.provider_gross = str(provider_gross.quantize(Decimal("0.01")))
+    commission_amount = (bid_price * percent / Decimal("100")).quantize(Decimal("0.01"))
+    provider_gross = (bid_price - commission_amount).quantize(Decimal("0.01"))
+    booking.commission_percent = str(percent)
+    booking.commission_amount = str(commission_amount)
+    booking.provider_gross = str(provider_gross)
+    if booking.referral_code:
+        attribution = await db.execute(select(ReferralAttribution).where(ReferralAttribution.reserved_booking_id == booking.id))
+        row = attribution.scalar_one_or_none()
+        if row:
+            schedule_commission(db, row.influencer_id, booking.id, bid_price)
+            row.consumed_booking_id = booking.id
     
     db.add(booking)
     db.add(selected_bid)
@@ -361,11 +409,20 @@ async def select_bid(
                 service_name=service_obj.name if service_obj else "Service"
             )
     
+    payment = await payment_service.open_checkout(db, booking)
     return {
         "message": "Provider selected",
         "booking_id": booking_id,
         "provider_id": provider_id,
         "final_price": booking.final_price,
+        "payment": {
+            "id": payment.id,
+            "status": payment.status,
+            "checkout_url": payment.checkout_url,
+            "live": payment.live,
+            "escrow": payment.escrow,
+            "provider": payment.provider,
+        },
     }
 
 

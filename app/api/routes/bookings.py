@@ -9,6 +9,7 @@ from app.db.database import get_db
 from app.models.booking import Booking, BookingStatus, BidStatus, BookingStatusUpdate
 from app.models.service import Service, ServiceCategory
 from app.models.user import User
+from app.models.referral import ReferralAttribution
 from app.schemas.booking import (
     BookingCreateRequest, BookingResponse, BookingListResponse,
     BookingStatusUpdateRequest, BookingStatusUpdateResponse
@@ -16,7 +17,11 @@ from app.schemas.booking import (
 from app.services.pricing_engine import pricing_engine
 from app.services.request_matching import request_matcher
 from app.services.notification_service import notification_service
+from app.services.referrals import reserve_discount
+from app.services.payments import payment_service
 from app.core.security import decode_token
+from app.core.config import settings
+from app.core.deps import require_verified
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -69,7 +74,9 @@ async def create_booking(
     current_user: User = Depends(get_current_customer)
 ):
     """Create a new booking request"""
-    # Use the authenticated customer's ID
+    if not current_user.has_role("CUSTOMER"):
+        raise HTTPException(status_code=403, detail="Only customers can create requests")
+    require_verified(current_user)
     customer_id = current_user.id
     
     # Get service for pricing type
@@ -93,7 +100,7 @@ async def create_booking(
         category_name=category_name,
     )
     
-    # Create booking with bidding status
+    discount, code, attribution = await reserve_discount(db, customer_id, pricing_result.base_price)
     booking = Booking(
         customer_id=customer_id,
         service_id=request.service_id,
@@ -104,15 +111,22 @@ async def create_booking(
         requested_address=request.requested_address,
         requested_date=request.requested_date,
         requested_time=request.requested_time,
-        estimated_price=str(pricing_result.total_to_pay),
+        estimated_price=str(pricing_result.base_price),
         commission_amount=str(pricing_result.commission_amount),
         provider_gross=str(pricing_result.provider_gross),
+        commission_percent=str(pricing_result.commission_percent),
+        booking_fee=settings.customer_booking_fee,
+        discount_amount=str(discount),
+        referral_code=code,
         status=BookingStatus.REQUESTED,
-        bid_status=BidStatus.OPEN_FOR_BIDS,  # NEW: Set bidding status
+        bid_status=BidStatus.OPEN_FOR_BIDS,
         customer_notes=request.customer_notes,
     )
     
     db.add(booking)
+    await db.flush()
+    if attribution:
+        attribution.reserved_booking_id = booking.id
     await db.commit()
     await db.refresh(booking)
     
@@ -139,6 +153,8 @@ async def list_customer_bookings(
     current_user: User = Depends(get_current_customer)
 ):
     """List customer's bookings"""
+    if not current_user.has_role("CUSTOMER"):
+        raise HTTPException(status_code=403, detail="Only customers can list these bookings")
     # Get bookings for the authenticated customer
     result = await db.execute(
         select(Booking).where(Booking.customer_id == current_user.id).order_by(Booking.created_at.desc())
@@ -148,15 +164,37 @@ async def list_customer_bookings(
 
 
 @router.get("/{booking_id}", response_model=BookingResponse)
-async def get_booking(booking_id: int, db: AsyncSession = Depends(get_db)):
-    """Get booking details"""
+async def get_booking(
+    booking_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_customer),
+):
+    """Get booking details for a participant only"""
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
-    
-    if not booking:
+    if not booking or not _participant(current_user, booking):
         raise HTTPException(status_code=404, detail="Booking not found")
-    
     return booking
+
+
+def _participant(user: User, booking: Booking) -> bool:
+    if user.has_role("ADMIN"):
+        return True
+    return user.id in (booking.customer_id, booking.provider_id, booking.assigned_employee_id)
+
+
+PROVIDER_TRANSITIONS = {
+    "CUSTOMER_SELECTED": {"ON_MY_WAY", "CANCELLED"},
+    "ON_MY_WAY": {"AT_LOCATION", "CANCELLED"},
+    "AT_LOCATION": {"IN_PROGRESS", "CANCELLED"},
+    "IN_PROGRESS": {"CANCELLED"},
+}
+CUSTOMER_TRANSITIONS = {
+    "REQUESTED": {"CANCELLED"},
+    "CUSTOMER_SELECTED": {"CANCELLED"},
+    "ON_MY_WAY": {"CANCELLED"},
+    "IN_PROGRESS": {"COMPLETED", "DISPUTED"},
+}
 
 
 @router.patch("/{booking_id}/status", response_model=BookingStatusUpdateResponse)
@@ -164,32 +202,68 @@ async def update_booking_status(
     booking_id: int,
     request: BookingStatusUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    # current_user would be injected here
+    current_user: User = Depends(get_current_customer),
 ):
-    """Update booking status"""
-    # Get booking
+    """Update booking status. The caller cannot choose a role the account does not have."""
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
-    
-    if not booking:
+    if not booking or not _participant(current_user, booking):
         raise HTTPException(status_code=404, detail="Booking not found")
-    
-    # Record status update
-    previous_status = booking.status
+
+    acting = None
+    if current_user.id == booking.customer_id and current_user.has_role("CUSTOMER"):
+        acting = "CUSTOMER"
+    elif current_user.id in (booking.provider_id, booking.assigned_employee_id):
+        acting = "PROVIDER"
+    if not acting:
+        raise HTTPException(status_code=403, detail="You cannot update this booking")
+
+    current = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
+    allowed = CUSTOMER_TRANSITIONS if acting == "CUSTOMER" else PROVIDER_TRANSITIONS
+    if request.new_status not in allowed.get(current, set()):
+        raise HTTPException(status_code=400, detail=f"Cannot change status from {current} to {request.new_status}")
+
+    previous = booking.status
     booking.status = BookingStatus[request.new_status]
-    
     status_update = BookingStatusUpdate(
         booking_id=booking_id,
-        previous_status=previous_status,
-        new_status=BookingStatus[request.new_status],
-        triggered_by_role="PROVIDER",  # Mock - would be actual role
-        triggered_by_user_id=booking.provider_id or 1,
-        requires_confirmation=str(request.requires_confirmation or False),
+        previous_status=previous,
+        new_status=booking.status,
+        triggered_by_role=acting,
+        triggered_by_user_id=current_user.id,
         message=request.message,
     )
-    
     db.add(status_update)
+    if request.new_status == "CANCELLED" and booking.referral_code:
+        attribution = await db.execute(select(ReferralAttribution).where(ReferralAttribution.reserved_booking_id == booking.id))
+        row = attribution.scalar_one_or_none()
+        if row and not row.consumed_booking_id:
+            row.reserved_booking_id = None
     await db.commit()
-    await db.refresh(booking)
-    
+    await db.refresh(status_update)
+
+    if request.new_status == "COMPLETED":
+        await payment_service.mark_release_requested(db, booking.id)
+        from app.models.payment import Payment
+        payment_row = await db.execute(select(Payment).where(Payment.booking_id == booking.id))
+        payment = payment_row.scalar_one_or_none()
+        if payment and payment.status == "RELEASE_REQUESTED":
+            try:
+                await payment_service.release(db, payment)
+            except HTTPException:
+                pass
+        await notification_service.create_notification(
+            db=db, user_id=booking.customer_id, notification_type="REVIEW_REQUEST",
+            title="How was the service?", message="Your booking is complete. You can leave a review.",
+            booking_id=booking.id,
+        )
+
+    other_id = booking.provider_id if acting == "CUSTOMER" else booking.customer_id
+    if other_id:
+        await notification_service.create_notification(
+            db=db, user_id=other_id, notification_type="STATUS_UPDATE",
+            title=f"Booking {request.new_status.replace('_', ' ').lower()}",
+            message=request.message or f"Status is now {request.new_status}",
+            booking_id=booking.id,
+        )
     return status_update

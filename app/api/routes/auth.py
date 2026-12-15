@@ -1,19 +1,75 @@
 """Authentication endpoints"""
-from fastapi import APIRouter, Depends, HTTPException, status, Header
+from fastapi import APIRouter, Depends, HTTPException, status, Header, Request
+from datetime import datetime, timedelta
+import time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from typing import Optional
 
 from app.db.database import get_db
 from app.models.user import User, UserRole
+from app.models.customer import CustomerProfile
+from app.models.provider import ProviderProfile
+from app.models.business import Business, EmployeeInvitation
+from app.models.ops import AuthToken
 from app.schemas.auth import (
     CustomerSignupRequest, ProviderSignupRequest, LoginRequest, TokenResponse, UserResponse, RegisterRequest
 )
 from app.core.security import (
     hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 )
+from app.core.config import settings
+from app.core.tokens import new_secret, expiry
+from app.services.email import send_email
+from app.services.referrals import attribute_signup
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+_buckets: dict = {}
+
+
+def _limit(request: Request, bucket: str, limit: int = 10) -> None:
+    ip = request.client.host if request.client else "local"
+    now = time.time()
+    key = f"{bucket}:{ip}"
+    hits = [stamp for stamp in _buckets.get(key, []) if now - stamp < 60]
+    if len(hits) >= limit:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many requests")
+    hits.append(now)
+    _buckets[key] = hits
+
+
+def _tokens(user: User) -> TokenResponse:
+    access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
+    refresh_token = create_refresh_token({"sub": str(user.id), "role": user.role.value})
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        user=UserResponse(
+            id=user.id,
+            email=user.email,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            phone=user.phone or "",
+            role=user.role.value,
+            is_active=user.is_active,
+            email_verified=bool(user.email_verified),
+            created_at=user.created_at,
+        ),
+    )
+
+
+async def _issue_verification(db, user: User) -> None:
+    raw, hashed = new_secret()
+    db.add(AuthToken(user_id=user.id, purpose="verify", token_hash=hashed, expires_at=expiry(24)))
+    await db.commit()
+    await send_email(
+        db,
+        user.email,
+        "email_verification",
+        name=user.first_name,
+        url=f"{settings.frontend_url}/verify-email?token={raw}",
+    )
 
 
 @router.post("/customer/signup", response_model=TokenResponse)
@@ -133,132 +189,127 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials"
         )
+    if user.is_suspended or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not active")
     
-    # If role is provided, validate it matches
-    if request.role and user.role.value != request.role.upper():
+    if request.role and not user.has_role(request.role):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"User role mismatch. User is {user.role.value}, not {request.role}"
         )
-    
-    access_token = create_access_token({
-        "sub": str(user.id),
-        "role": user.role.value
-    })
-    refresh_token = create_refresh_token({
-        "sub": str(user.id),
-        "role": user.role.value
-    })
-    
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        user=UserResponse(
-            id=user.id,
-            email=user.email,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            phone=user.phone,
-            role=user.role.value,
-            is_active=user.is_active,
-            created_at=user.created_at,
-        )
-    )
+    return _tokens(user)
 
 
 @router.post("/register", response_model=TokenResponse)
 async def register(
-    request: RegisterRequest,
+    payload: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """Unified registration endpoint for customers, providers, and businesses"""
-    try:
-        # Validate password confirmation
-        if request.password_confirm and request.password != request.password_confirm:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Passwords do not match"
-            )
-        
-        # Check if user exists by email
-        result = await db.execute(select(User).where(User.email == request.email))
-        existing_user = result.scalar_one_or_none()
-        
-        if existing_user:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Email already registered"
-            )
-        
-        # Determine role
-        role_upper = request.role.upper() if request.role else "CUSTOMER"
-        
-        if role_upper == "CUSTOMER":
-            user_role = UserRole.CUSTOMER
-            first_name = request.first_name or "User"
-            last_name = request.last_name or ""
-            phone = request.phone or ""
-        elif role_upper == "PROVIDER":
-            user_role = UserRole.PROVIDER
-            first_name = request.first_name or "Provider"
-            last_name = request.last_name or ""
-            phone = request.phone or ""
-        elif role_upper == "BUSINESS":
-            user_role = UserRole.BUSINESS
-            first_name = request.owner_first_name or "Business"
-            last_name = request.owner_last_name or ""
-            phone = request.owner_phone or ""
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid role. Must be CUSTOMER, PROVIDER, or BUSINESS"
-            )
-        
-        # Create user
-        user = User(
-            email=request.email,
-            phone=phone,
-            first_name=first_name,
-            last_name=last_name,
-            password_hash=hash_password(request.password),
-            role=user_role,
+    _limit(request, "register")
+    if payload.password_confirm and payload.password != payload.password_confirm:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Passwords do not match")
+
+    email = str(payload.email or payload.owner_email or "").lower().strip()
+    if not email:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email is required")
+
+    result = await db.execute(select(User).where(User.email == email))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
+
+    role_upper = payload.role.upper() if payload.role else "CUSTOMER"
+    if role_upper == "CUSTOMER":
+        user_role = UserRole.CUSTOMER
+        first_name = payload.first_name or "User"
+        last_name = payload.last_name or ""
+        phone = payload.phone or ""
+    elif role_upper == "PROVIDER":
+        user_role = UserRole.PROVIDER
+        first_name = payload.first_name or "Provider"
+        last_name = payload.last_name or ""
+        phone = payload.phone or ""
+    elif role_upper == "BUSINESS":
+        user_role = UserRole.BUSINESS
+        first_name = payload.owner_first_name or payload.first_name or "Business"
+        last_name = payload.owner_last_name or payload.last_name or ""
+        phone = payload.owner_phone or payload.phone or ""
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role. Must be CUSTOMER, PROVIDER, or BUSINESS")
+
+    user = User(
+        email=email,
+        phone=phone,
+        first_name=first_name,
+        last_name=last_name,
+        password_hash=hash_password(payload.password),
+        role=user_role,
+        email_verified=False,
+    )
+    db.add(user)
+    await db.flush()
+
+    if user_role == UserRole.CUSTOMER:
+        db.add(CustomerProfile(user_id=user.id))
+    elif user_role == UserRole.PROVIDER:
+        db.add(ProviderProfile(user_id=user.id, kyc_status="NOT_STARTED"))
+    else:
+        business = Business(
+            owner_user_id=user.id,
+            name=payload.business_name or f"{first_name} {last_name}".strip(),
+            description=payload.business_description,
+            phone=payload.business_phone or phone,
+            location=payload.business_location,
+            instagram=payload.instagram,
+            facebook=payload.facebook,
+            twitter=payload.twitter,
+            website=payload.website,
+            kyb_status="NOT_STARTED",
         )
-        
-        db.add(user)
-        await db.commit()
-        await db.refresh(user)
-        
-        # Generate tokens
-        access_token = create_access_token({
-            "sub": str(user.id),
-            "role": user_role.value
-        })
-        refresh_token = create_refresh_token({
-            "sub": str(user.id),
-            "role": user_role.value
-        })
-        
-        return TokenResponse(
-            access_token=access_token,
-            refresh_token=refresh_token,
-            user=UserResponse(
-                id=user.id,
-                email=user.email,
-                first_name=first_name,
-                last_name=last_name,
-                phone=phone,
-                role=user_role.value,
-                is_active=user.is_active,
-                created_at=user.created_at,
+        db.add(business)
+        await db.flush()
+        for employee in payload.employees or []:
+            raw, hashed = new_secret()
+            db.add(EmployeeInvitation(
+                business_id=business.id,
+                email=str(employee.email).lower(),
+                first_name=employee.first_name,
+                last_name=employee.last_name,
+                phone=employee.phone,
+                role_name=employee.role or "employee",
+                permissions=["view_bookings", "update_status"],
+                token_hash=hashed,
+                expires_at=expiry(settings.invitation_expire_hours),
+                invited_by=user.id,
+            ))
+            await send_email(
+                None,
+                str(employee.email),
+                "employee_invitation",
+                name=employee.first_name,
+                business_name=business.name,
+                role_name=employee.role or "employee",
+                url=f"{settings.frontend_url}/invite/{raw}",
             )
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Registration failed: {str(e)}"
-        )
+
+    await attribute_signup(db, user, payload.referral_code)
+    raw, hashed = new_secret()
+    db.add(AuthToken(user_id=user.id, purpose="verify", token_hash=hashed, expires_at=expiry(24)))
+    await db.commit()
+    await db.refresh(user)
+    await send_email(
+        db,
+        user.email,
+        "email_verification",
+        name=user.first_name,
+        url=f"{settings.frontend_url}/verify-email?token={raw}",
+    )
+    if user_role == UserRole.PROVIDER:
+        await send_email(db, user.email, "provider_registration", name=user.first_name)
+    elif user_role == UserRole.BUSINESS:
+        await send_email(db, user.email, "business_registration", name=user.first_name, business_name=payload.business_name or "")
+    return _tokens(user)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -293,21 +344,10 @@ async def get_current_user(
                 detail="User not found"
             )
         
-        return UserResponse(
-            id=user.id,
-            email=user.email,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            phone=user.phone,
-            role=user.role.value,
-            is_active=user.is_active,
-            created_at=user.created_at,
-        )
+        if user.is_suspended or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not active")
+        return _tokens(user).user
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"Get current user error: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error fetching user: {str(e)}"
-        )
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error fetching user")

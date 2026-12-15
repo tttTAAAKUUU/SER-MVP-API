@@ -13,6 +13,8 @@ from app.schemas.rating import RatingCreateRequest, RatingResponse
 from app.services.rating_service import rating_service
 from app.services.notification_service import notification_service
 
+from app.core.deps import get_current_user
+
 router = APIRouter(prefix="/bookings", tags=["ratings"])
 
 
@@ -21,7 +23,7 @@ async def create_rating(
     booking_id: int,
     request: RatingCreateRequest,
     db: AsyncSession = Depends(get_db),
-    # current_user would be injected
+    current_user: User = Depends(get_current_user),
 ):
     """
     Rate a completed booking.
@@ -42,10 +44,8 @@ async def create_rating(
             detail="Can only rate completed bookings"
         )
     
-    # For now, mock: assume customer_id = 1
-    customer_id = 1
+    customer_id = current_user.id
     
-    # Verify customer is the one rating
     if booking.customer_id != customer_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

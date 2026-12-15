@@ -14,6 +14,7 @@ router = APIRouter(prefix="/services", tags=["services"])
 
 class ServiceResponse(BaseModel):
     id: int
+    category_id: int
     name: str
     description: Optional[str]
     pricing_type: str

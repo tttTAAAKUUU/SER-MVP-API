@@ -25,6 +25,7 @@ class ProviderBid(Base):
     # Bid details
     bid_price = Column(String, nullable=False)  # Bid amount (can differ from estimated for cosmetic/trainer)
     bid_message = Column(Text, nullable=True)  # Optional message from provider
+    estimated_duration_minutes = Column(Integer, nullable=True)
     
     # Status
     status = Column(Enum(BidStatus), default=BidStatus.PENDING, index=True)

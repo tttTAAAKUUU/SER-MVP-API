@@ -66,14 +66,13 @@ class RequestMatcher:
         # Get provider profiles and verify criteria
         result = await db.execute(
             select(ProviderProfile)
-            .where(ProviderProfile.provider_id.in_(provider_ids))
+            .where(ProviderProfile.id.in_(provider_ids))
         )
         profiles = result.scalars().all()
         
         for profile in profiles:
-            # Get user for verification status and basic info
             result = await db.execute(
-                select(User).where(User.id == profile.provider_id)
+                select(User).where(User.id == profile.user_id)
             )
             user = result.scalar_one_or_none()
             
@@ -81,7 +80,8 @@ class RequestMatcher:
                 continue
             
             # Check verification status
-            if profile.verification_status.value != "VERIFIED":
+            kyc = getattr(profile, "kyc_status", None)
+            if kyc != "VERIFIED" and profile.verification_status.value != "VERIFIED":
                 continue
             
             # Check service area (simple distance check)
@@ -94,7 +94,7 @@ class RequestMatcher:
                 radius_buffer_km
             ):
                 matching_providers.append({
-                    "provider_id": profile.provider_id,
+                    "provider_id": profile.user_id,
                     "provider_name": f"{user.first_name} {user.last_name}",
                     "business_name": profile.business_name,
                     "rating": profile.average_rating,

@@ -8,6 +8,7 @@ class ProviderBidRequest(BaseModel):
     """Provider places a bid on a booking request"""
     bid_price: str  # The price the provider is bidding
     bid_message: Optional[str] = None  # Optional message from provider
+    estimated_duration_minutes: Optional[int] = None
 
 
 class ProviderBidResponse(BaseModel):

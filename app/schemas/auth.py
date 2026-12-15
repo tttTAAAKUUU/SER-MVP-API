@@ -41,10 +41,11 @@ class EmployeeRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     """Unified registration request for all roles"""
-    email: EmailStr
+    email: Optional[EmailStr] = None
     password: str
     password_confirm: Optional[str] = None
     role: str  # CUSTOMER, PROVIDER, or BUSINESS
+    referral_code: Optional[str] = None
     
     # Customer fields
     first_name: Optional[str] = None
@@ -84,6 +85,7 @@ class UserResponse(BaseModel):
     phone: str
     role: str
     is_active: bool
+    email_verified: bool = False
     created_at: Optional[datetime] = None
     
     @computed_field  # type: ignore

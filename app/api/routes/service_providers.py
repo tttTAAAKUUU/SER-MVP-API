@@ -8,7 +8,9 @@ from datetime import datetime
 from app.db.database import get_db
 from app.models.user import User, UserRole
 from app.models.provider import ProviderProfile, ProviderService
-from app.models.booking import Booking, BookingStatus, BidStatus
+from app.models.service import Service, ServiceCategory
+from app.models.booking import Booking, BookingStatus
+from app.services.eligibility import eligible_requests
 from app.models.bid import ProviderBid
 from app.models.rating import Rating
 from app.schemas.auth import LoginRequest, TokenResponse, UserResponse
@@ -251,40 +253,32 @@ async def get_available_jobs(
     current_user: User = Depends(get_current_provider)
 ):
     """Get available job requests for provider"""
-    # Get provider's services
-    result = await db.execute(
-        select(ProviderService.service_id).where(
-            (ProviderService.provider_id == current_user.id) &
-            (ProviderService.is_active == True)
-        )
-    )
-    service_ids = [r[0] for r in result.fetchall()]
-
-    if not service_ids:
-        return []
-
-    # Get open bookings matching provider's services
-    result = await db.execute(
-        select(Booking).where(
-            (Booking.service_id.in_(service_ids)) &
-            (Booking.bid_status == BidStatus.OPEN_FOR_BIDS)
-        ).order_by(Booking.created_at.desc())
-    )
-    bookings = result.scalars().all()
-
-    return [
-        {
-            "id": b.id,
-            "title": b.booking_details,
-            "category": "grooming",  # TODO: Get from service/category
-            "area": "Sandton",  # TODO: Parse from address
-            "distance": 5.1,  # TODO: Calculate from coordinates
-            "price": float(b.estimated_price),
-            "stars": 4.8,
-            "description": b.booking_details,
-        }
-        for b in bookings
-    ]
+    bookings = await eligible_requests(db, current_user.id)
+    jobs = []
+    for booking in bookings:
+        service = await db.get(Service, booking.service_id)
+        category = await db.get(ServiceCategory, booking.category_id)
+        name = (category.name if category else "") .lower()
+        if "car" in name:
+            category_key = "carwash"
+        elif "train" in name or "fit" in name:
+            category_key = "fitness"
+        elif "clean" in name or "domestic" in name:
+            category_key = "domestic"
+        else:
+            category_key = "grooming"
+        jobs.append({
+            "id": booking.id,
+            "title": service.name if service else "Service request",
+            "category": category_key,
+            "area": booking.requested_address or "",
+            "distance": 0,
+            "price": float(booking.estimated_price),
+            "stars": 0,
+            "description": booking.customer_notes or "",
+            "booking_details": booking.booking_details,
+        })
+    return jobs
 
 
 @router.get("/appointments", response_model=list)
@@ -398,22 +392,26 @@ async def get_earnings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_provider)
 ):
-    """Get provider's earnings summary"""
-    # Get completed bookings
-    result = await db.execute(
-        select(Booking).where(
-            (Booking.provider_id == current_user.id) &
-            (Booking.status == BookingStatus.COMPLETED)
+    """Earnings follow settled payouts. Completed jobs are not spendable until release."""
+    from app.models.payment import Payment, Payout
+    released = await db.execute(
+        select(Payout).where(Payout.provider_user_id == current_user.id, Payout.status == "SETTLED")
+    )
+    payouts = released.scalars().all()
+    held = await db.execute(
+        select(Payment).join(Booking, Booking.id == Payment.booking_id).where(
+            Booking.provider_id == current_user.id,
+            Payment.status.in_(["HELD_IN_ESCROW", "RELEASE_REQUESTED", "PAID"]),
         )
     )
-    bookings = result.scalars().all()
-
-    total_earnings = sum(float(b.provider_gross) for b in bookings)
-    total_jobs = len(bookings)
-
+    held_rows = held.scalars().all()
+    available = sum(row.amount_cents for row in payouts) / 100
+    pending = sum(row.provider_gross_cents for row in held_rows) / 100
     return {
-        "total_earnings": total_earnings,
-        "total_jobs": total_jobs,
-        "average_job_value": total_earnings / total_jobs if total_jobs > 0 else 0,
-        "pending_payout": 0,  # TODO: Implement payout logic
+        "available_payout": available,
+        "pending_escrow": pending,
+        "total_earnings": available,
+        "total_jobs": len(payouts),
+        "average_job_value": available / len(payouts) if payouts else 0,
+        "currency": "ZAR",
     }

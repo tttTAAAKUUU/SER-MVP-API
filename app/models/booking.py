@@ -17,6 +17,7 @@ class BookingStatus(str, enum.Enum):
     COMPLETED = "COMPLETED"  # Service complete (customer confirmed)
     CANCELLED = "CANCELLED"
     DECLINED = "DECLINED"  # Provider declined
+    DISPUTED = "DISPUTED"
 
 
 class BidStatus(str, enum.Enum):
@@ -57,8 +58,13 @@ class Booking(Base):
     estimated_price = Column(String, nullable=False)  # Total price (calculated or provided estimate)
     commission_amount = Column(String, nullable=False)  # SIR commission (18% of final_price after bid selection)
     provider_gross = Column(String, nullable=False)  # Provider earnings
-    commission_percent = Column(String, default="18")  # For flexibility
+    commission_percent = Column(String, default="15")  # For flexibility
     final_price = Column(String, nullable=True)  # Final price after provider selected (for bid services)
+    booking_fee = Column(String, default="15.00")
+    discount_amount = Column(String, default="0.00")
+    referral_code = Column(String, nullable=True)
+    business_id = Column(Integer, ForeignKey("businesses.id"), nullable=True, index=True)
+    assigned_employee_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     
     # Status tracking - old status field (backward compat)
     status = Column(Enum(BookingStatus), default=BookingStatus.REQUESTED, index=True)
