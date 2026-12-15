@@ -1,4 +1,7 @@
 """SIR Backend - FastAPI Application"""
+import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -6,8 +9,22 @@ from fastapi.exceptions import RequestValidationError
 from app.api.kyc import router as kyc_router
 
 from app.core.config import settings
+from app.db.database import Base, engine
+from app.db.schema import add_missing_columns
 from app.api.routes import auth, services_new, bookings, providers, bidding, notifications, job_status, ratings, service_providers
 from app.api.routes import account, business, employees, payments, admin, chat, referrals, pricing
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if os.environ.get("SKIP_SCHEMA_SYNC") != "1":
+        import app.models  # registers every model on Base
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(add_missing_columns)
+    yield
+
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -15,6 +32,7 @@ app = FastAPI(
     description="South African service-at-home marketplace",
     version=settings.api_version,
     debug=settings.debug,
+    lifespan=lifespan,
 )
 
 # Expanded CORS origins for new frontends (includes common dev ports and Vercel)
