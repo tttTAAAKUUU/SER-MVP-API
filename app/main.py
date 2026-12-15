@@ -41,9 +41,14 @@ cors_origins = [
 ]
 
 # Add CORS middleware
+if settings.frontend_url and settings.frontend_url not in cors_origins:
+    cors_origins.append(settings.frontend_url.rstrip("/"))
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    # A literal "https://*.vercel.app" entry does not match real preview hosts.
+    allow_origin_regex=r"https://([a-zA-Z0-9-]+\.)*vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
