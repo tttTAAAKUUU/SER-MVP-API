@@ -1,9 +1,13 @@
 """SIR Backend - FastAPI Application"""
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from app.api.kyc import router as kyc_router
 
 from app.core.config import settings
 from app.api.routes import auth, services_new, bookings, providers, bidding, notifications, job_status, ratings, service_providers
+from app.api.routes import account, business, employees, payments, admin, chat, referrals
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -56,8 +60,25 @@ app.include_router(notifications.router)
 app.include_router(ratings.router)
 app.include_router(providers.router)
 app.include_router(service_providers.router)
+app.include_router(kyc_router)
+app.include_router(account.router)
+app.include_router(business.router)
+app.include_router(employees.router)
+app.include_router(payments.router)
+app.include_router(admin.router)
+app.include_router(chat.router)
+app.include_router(referrals.router)
 
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    detail = exc.detail if isinstance(exc.detail, str) else "Request failed"
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "message": detail})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(status_code=422, content={"detail": exc.errors(), "message": "Check the form and try again"})
 @app.get("/")
 async def root():
     """Root endpoint"""

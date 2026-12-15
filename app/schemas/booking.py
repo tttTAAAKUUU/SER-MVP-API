@@ -32,6 +32,8 @@ class BookingResponse(BaseModel):
     commission_amount: str
     provider_gross: str
     final_price: Optional[str] = None
+    booking_fee: Optional[str] = None
+    discount_amount: Optional[str] = None
     status: str
     bid_status: Optional[str] = None
     customer_notes: Optional[str] = None

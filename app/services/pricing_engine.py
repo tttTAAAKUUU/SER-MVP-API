@@ -65,7 +65,7 @@ class PriceRange:
 class PricingEngine:
     """Dynamic pricing engine supporting multiple pricing models"""
     
-    def __init__(self, default_commission_percent: str = "18"):
+    def __init__(self, default_commission_percent: str = "15"):
         self.default_commission_percent = Decimal(default_commission_percent)
     
     def calculate_price(
@@ -233,6 +233,9 @@ class PricingEngine:
         base_price = base_prices.get(bedrooms_key, Decimal("580"))
         property_mult = property_multipliers.get(property_type, Decimal("1.0"))
         base_price = base_price * property_mult
+        extra_bathrooms = max(int(bathrooms) - 1, 0)
+        if extra_bathrooms:
+            base_price += Decimal("40") * extra_bathrooms
         
         breakdown = {
             "type": "cleaning_algorithmic_za",
@@ -286,6 +289,11 @@ class PricingEngine:
         
         if add_ons_detail:
             breakdown["add_ons_zar"] = add_ons_detail
+
+        frequency = str(booking_details.get("frequency", booking_details.get("recurring", ""))).lower()
+        if frequency in ("weekly", "recurring"):
+            base_price = base_price * Decimal("0.90")
+            breakdown["recurring_discount"] = "10%"
         
         return self._apply_commission(base_price, breakdown)
     
@@ -309,41 +317,24 @@ class PricingEngine:
         add_ons = booking_details.get("add_ons", [])
         
         # Pricing matrix in ZAR: vehicle_type x package (South Africa)
-        pricing_matrix = {
-            "hatchback": {
-                "basic": Decimal("100"),
-                "standard": Decimal("160"),
-                "premium": Decimal("280"),
-                "executive": Decimal("380"),
-            },
-            "sedan": {
-                "basic": Decimal("120"),
-                "standard": Decimal("200"),
-                "premium": Decimal("320"),
-                "executive": Decimal("450"),
-            },
-            "suv": {
-                "basic": Decimal("150"),
-                "standard": Decimal("260"),
-                "premium": Decimal("420"),
-                "executive": Decimal("580"),
-            },
-            "bakkie": {
-                "basic": Decimal("140"),
-                "standard": Decimal("240"),
-                "premium": Decimal("380"),
-                "executive": Decimal("520"),
-            },
-            "luxury": {
-                "basic": Decimal("200"),
-                "standard": Decimal("350"),
-                "premium": Decimal("550"),
-                "executive": Decimal("800"),
-            },
+        # Launch defaults. Hatch and sedan share a price. full/standard and premium/valet are aliases.
+        shared = {
+            "basic": Decimal("120"),
+            "full": Decimal("200"),
+            "premium": Decimal("750"),
         }
-        
+        pricing_matrix = {
+            "hatchback": shared,
+            "hatch": shared,
+            "sedan": shared,
+            "suv": {"basic": Decimal("150"), "full": Decimal("250"), "premium": Decimal("850")},
+            "bakkie": {"basic": Decimal("170"), "full": Decimal("270"), "premium": Decimal("950")},
+            "minibus": {"basic": Decimal("200"), "full": Decimal("320"), "premium": Decimal("1200")},
+        }
+        package_aliases = {"standard": "full", "valet": "premium", "executive": "premium"}
+        package = package_aliases.get(package, package)
         vehicle_pricing = pricing_matrix.get(vehicle_type, pricing_matrix["sedan"])
-        base_price = vehicle_pricing.get(package, Decimal("200"))
+        base_price = vehicle_pricing.get(package, vehicle_pricing["full"])
         
         breakdown = {
             "type": "car_wash_algorithmic_za",
@@ -354,19 +345,11 @@ class PricingEngine:
             "base_price_zar": str(base_price),
         }
         
-        # Condition multiplier
-        condition_multipliers = {
-            "clean": Decimal("0.8"),
-            "moderate": Decimal("1.0"),
-            "dirty": Decimal("1.15"),
-            "muddy": Decimal("1.3"),
-        }
-        condition_mult = condition_multipliers.get(vehicle_condition, Decimal("1.0"))
-        if condition_mult != Decimal("1.0"):
-            surcharge = base_price * (condition_mult - Decimal("1.0"))
-            base_price = base_price * condition_mult
-            breakdown["condition_surcharge_zar"] = str(surcharge.quantize(Decimal("0.01")))
-        
+        call_out = Decimal(str(booking_details.get("call_out_fee", "0") or "0"))
+        if call_out > 0:
+            base_price += call_out
+            breakdown["call_out_fee_zar"] = str(call_out.quantize(Decimal("0.01")))
+
         # Add-ons pricing in ZAR
         add_on_prices = {
             "engine_bay": Decimal("50"),

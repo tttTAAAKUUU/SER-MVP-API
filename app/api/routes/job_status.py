@@ -64,8 +64,8 @@ class ConfirmStatusRequest(BaseModel):
     status_update_id: int
 
 
-@router.patch("/{booking_id}/status")
-async def update_booking_status(
+# Status changes go through the authenticated handler in bookings.py.
+async def _legacy_status_update_removed(
     booking_id: int,
     request: BookingStatusUpdateRequest,
     db: AsyncSession = Depends(get_db),

@@ -25,6 +25,8 @@ class ProviderProfile(Base):
     profile_image_url = Column(String, nullable=True)
     portfolio_photos = Column(JSON, default=list)  # List of photo URLs and captions: [{"url": "...", "caption": "..."}, ...]
     verification_status = Column(Enum(VerificationStatus), default=VerificationStatus.PENDING)
+    # Detailed KYC state. Identity verification is not a criminal-record check.
+    kyc_status = Column(String(32), default="NOT_STARTED", index=True)
     years_of_experience = Column(Integer, nullable=True)
     
     # Service area (geographic)

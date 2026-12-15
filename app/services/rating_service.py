@@ -100,7 +100,7 @@ class RatingService:
         
         # Update provider profile
         result = await db.execute(
-            select(ProviderProfile).where(ProviderProfile.provider_id == provider_id)
+            select(ProviderProfile).where(ProviderProfile.user_id == provider_id)
         )
         profile = result.scalar_one_or_none()
         

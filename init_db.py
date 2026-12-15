@@ -12,6 +12,11 @@ import app.models.customer
 import app.models.provider
 import app.models.rating
 import app.models.notification
+import app.models.business
+import app.models.payment
+import app.models.referral
+import app.models.chat
+import app.models.ops
 
 async def init_db():
     """Create all tables"""
