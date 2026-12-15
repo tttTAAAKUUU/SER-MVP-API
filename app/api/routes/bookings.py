@@ -14,6 +14,7 @@ from app.schemas.booking import (
     BookingCreateRequest, BookingResponse, BookingListResponse,
     BookingStatusUpdateRequest, BookingStatusUpdateResponse
 )
+from app.services.catalogue import get_catalogue, price_override, strip_client_prices
 from app.services.pricing_engine import pricing_engine
 from app.services.request_matching import request_matcher
 from app.services.notification_service import notification_service
@@ -93,29 +94,64 @@ async def create_booking(
     category = result.scalar_one_or_none()
     category_name = category.name if category else None
     
-    # Calculate price using pricing engine
-    pricing_result = pricing_engine.calculate_price(
-        pricing_type=service.pricing_type,
-        booking_details=request.booking_details,
-        category_name=category_name,
-    )
-    
+    # Prices on the request are ignored. The catalogue and, for a chosen provider, their saved menu set the figure.
+    details = dict(request.booking_details or {})
+    training = bool(category and "train" in (category.name or "").lower())
+    if not training:
+        details = strip_client_prices(details)
+    config = await get_catalogue(db)
+    kind = "domestic"
+    lowered = (category_name or "").lower()
+    if "car" in lowered:
+        kind = "car_wash"
+    elif any(word in lowered for word in ("cosmetic", "beauty", "groom")):
+        kind = "cosmetics"
+    elif training:
+        kind = "other"
+    provider_price, provider_type = await price_override(db, details.get("provider_user_id"), details, kind)
+    try:
+        pricing_result = pricing_engine.calculate_price(
+            pricing_type=service.pricing_type.value if hasattr(service.pricing_type, "value") else service.pricing_type,
+            booking_details=details,
+            provider_price=provider_price,
+            category_name=category_name,
+            catalogue=config,
+            provider_type=provider_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    details["price_snapshot"] = {
+        "version": config.get("version", 1),
+        "currency": "ZAR",
+        "service_value": str(pricing_result.base_price),
+        "travel_fee": str(pricing_result.travel_fee),
+        "booking_fee": str(pricing_result.booking_fee),
+        "customer_total": str(pricing_result.customer_total),
+        "commission_percent": str(pricing_result.commission_percent),
+        "commission_amount": str(pricing_result.commission_amount),
+        "provider_gross": str(pricing_result.provider_gross),
+        "requires_quote": pricing_result.requires_quote,
+        "breakdown": pricing_result.breakdown,
+        "approval_rule": "The customer must approve any material change to this scope or price before extra work.",
+    }
+
     discount, code, attribution = await reserve_discount(db, customer_id, pricing_result.base_price)
+    job_price = pricing_result.base_price + pricing_result.travel_fee
     booking = Booking(
         customer_id=customer_id,
         service_id=request.service_id,
         category_id=request.category_id,
-        booking_details=request.booking_details,
+        booking_details=details,
         requested_latitude=request.requested_latitude,
         requested_longitude=request.requested_longitude,
         requested_address=request.requested_address,
         requested_date=request.requested_date,
         requested_time=request.requested_time,
-        estimated_price=str(pricing_result.base_price),
+        estimated_price=str(job_price),
         commission_amount=str(pricing_result.commission_amount),
         provider_gross=str(pricing_result.provider_gross),
         commission_percent=str(pricing_result.commission_percent),
-        booking_fee=settings.customer_booking_fee,
+        booking_fee=str(pricing_result.booking_fee),
         discount_amount=str(discount),
         referral_code=code,
         status=BookingStatus.REQUESTED,

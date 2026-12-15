@@ -7,7 +7,7 @@ from app.api.kyc import router as kyc_router
 
 from app.core.config import settings
 from app.api.routes import auth, services_new, bookings, providers, bidding, notifications, job_status, ratings, service_providers
-from app.api.routes import account, business, employees, payments, admin, chat, referrals
+from app.api.routes import account, business, employees, payments, admin, chat, referrals, pricing
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -68,6 +68,7 @@ app.include_router(payments.router)
 app.include_router(admin.router)
 app.include_router(chat.router)
 app.include_router(referrals.router)
+app.include_router(pricing.router)
 
 
 @app.exception_handler(HTTPException)

@@ -1,7 +1,14 @@
-"""Dynamic pricing engine for SIR marketplace"""
-from decimal import Decimal
+"""Dynamic pricing engine for SIR marketplace.
+
+Commercial amounts come from the catalogue (database when an admin has saved one,
+otherwise the launch catalogue). Callers pass that catalogue in. This module does
+not read prices off the request.
+"""
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, Optional, List
 from enum import Enum
+
+from app.services.catalogue import CLIENT_MONEY_KEYS, launch_catalogue, money
 
 
 class PricingType(str, Enum):
@@ -24,7 +31,11 @@ class PricingResult:
         commission_amount: Decimal,
         provider_gross: Decimal,
         total_to_pay: Decimal,
-        breakdown: Dict[str, Any]
+        breakdown: Dict[str, Any],
+        travel_fee: Decimal = Decimal("0"),
+        booking_fee: Decimal = Decimal("0"),
+        requires_quote: bool = False,
+        catalogue_version: int = 1,
     ):
         self.base_price = base_price
         self.commission_percent = commission_percent
@@ -32,8 +43,13 @@ class PricingResult:
         self.provider_gross = provider_gross
         self.total_to_pay = total_to_pay
         self.breakdown = breakdown
+        self.travel_fee = travel_fee
+        self.booking_fee = booking_fee
+        self.requires_quote = requires_quote
+        self.catalogue_version = catalogue_version
+        self.customer_total = total_to_pay
     
-    def to_dict(self) -> Dict[str, str]:
+    def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         return {
             "base_price": str(self.base_price),
@@ -41,6 +57,11 @@ class PricingResult:
             "commission_percent": str(self.commission_percent),
             "provider_gross": str(self.provider_gross),
             "total_to_pay": str(self.total_to_pay),
+            "travel_fee": str(self.travel_fee),
+            "booking_fee": str(self.booking_fee),
+            "customer_total": str(self.customer_total),
+            "requires_quote": self.requires_quote,
+            "catalogue_version": self.catalogue_version,
             "breakdown": self.breakdown,
         }
 
@@ -75,6 +96,8 @@ class PricingEngine:
         provider_price: Optional[str] = None,
         pricing_rules: Optional[List[Dict[str, Any]]] = None,
         category_name: Optional[str] = None,
+        catalogue: Optional[Dict[str, Any]] = None,
+        provider_type: str = "independent",
     ) -> PricingResult:
         """
         Calculate price based on service type and booking details
@@ -89,7 +112,16 @@ class PricingEngine:
         Returns:
             PricingResult with breakdown
         """
-        
+        catalogue = catalogue or launch_catalogue()
+        details = {key: value for key, value in (booking_details or {}).items() if key not in CLIENT_MONEY_KEYS}
+        kind = self._kind(category_name, details)
+        if kind == "domestic":
+            return self._calculate_cleaning_price(details, catalogue, provider_type)
+        if kind == "car_wash":
+            return self._calculate_car_wash_price(details, catalogue, provider_type, provider_price)
+        if kind == "cosmetics":
+            return self._calculate_cosmetic(details, catalogue, provider_type, provider_price)
+
         if pricing_type == PricingType.FIXED.value:
             return self._calculate_fixed(provider_price)
         
@@ -100,20 +132,97 @@ class PricingEngine:
             return self._calculate_duration(booking_details, pricing_rules)
         
         elif pricing_type == PricingType.SIZE.value:
-            # For cleaning: algorithmic pricing
-            if category_name and ("cleaning" in category_name.lower() or "domestic" in category_name.lower()):
-                return self._calculate_cleaning_price(booking_details, pricing_rules)
-            # For car wash: algorithmic pricing
-            elif category_name and ("car wash" in category_name.lower() or "car" in category_name.lower()):
-                return self._calculate_car_wash_price(booking_details, pricing_rules)
-            else:
-                return self._calculate_size_based(booking_details, pricing_rules)
+            return self._calculate_size_based(booking_details, pricing_rules)
         
         elif pricing_type == PricingType.PROVIDER_DEFINED.value:
             return self._calculate_provider_defined(booking_details, provider_price)
         
         else:
             raise ValueError(f"Unknown pricing type: {pricing_type}")
+
+    def _kind(self, category_name: Optional[str], details: Dict[str, Any]) -> Optional[str]:
+        cat = (category_name or "").lower()
+        if details.get("service_key") or any(word in cat for word in ("cosmetic", "beauty", "groom")):
+            return "cosmetics"
+        if "car wash" in cat or cat.strip() in {"car", "cars"} or details.get("vehicle_type"):
+            return "car_wash"
+        if any(word in cat for word in ("domestic", "clean")) or details.get("clean_type"):
+            return "domestic"
+        return None
+
+    def _quote(self, catalogue: dict, provider_type: str, breakdown: dict, indicative: str = "0") -> PricingResult:
+        breakdown["requires_quote"] = True
+        breakdown["indicative_from"] = indicative
+        breakdown["approval_rule"] = "The customer must approve any change to this quote before the work is done."
+        return self._apply_commission(
+            Decimal("0"),
+            breakdown,
+            commission_percent=self._rate(catalogue, provider_type),
+            booking_fee=Decimal("0"),
+            requires_quote=True,
+            catalogue_version=int(catalogue.get("version") or 1),
+        )
+
+    def _rate(self, catalogue: dict, provider_type: str) -> Decimal:
+        commercial = catalogue.get("commercial") or {}
+        key = "business_commission_percent" if provider_type == "business" else "independent_commission_percent"
+        raw = commercial.get(key)
+        return Decimal(str(raw)) if raw is not None else self.default_commission_percent
+
+    def _fee(self, catalogue: dict) -> Decimal:
+        return money((catalogue.get("commercial") or {}).get("booking_fee") or "0")
+
+    def _travel(self, details: Dict[str, Any], catalogue: dict) -> tuple[Decimal, bool, str]:
+        """Road distance only. A straight-line `distance_km` is ignored."""
+        if "road_distance_km" not in details or details.get("road_distance_km") in (None, ""):
+            note = "not_supplied"
+            if details.get("distance_km") not in (None, ""):
+                note = "straight_line_ignored"
+            return Decimal("0"), False, note
+        km = Decimal(str(details["road_distance_km"]))
+        if km < 0:
+            raise ValueError("Road distance cannot be negative")
+        bands = list((catalogue.get("commercial") or {}).get("travel_bands") or [])
+        bands.sort(key=lambda band: Decimal(str(band["max_km"])))
+        for band in bands:
+            if km <= Decimal(str(band["max_km"])):
+                return money(band["fee"]), False, "banded"
+        return Decimal("0"), True, "outside_radius"
+
+    def _clamp(self, suggested: Decimal, raw: str, catalogue: dict) -> Decimal:
+        ratio = (catalogue.get("commercial") or {}).get("provider_price_ratio") or ["0.5", "2"]
+        price = money(raw)
+        low = money(suggested * Decimal(str(ratio[0])))
+        high = money(suggested * Decimal(str(ratio[1])))
+        if price < low or price > high:
+            raise ValueError(f"Provider price must be between {low} and {high}")
+        return price
+
+    def _addon_sum(self, selected, priced: list) -> tuple[Decimal, dict, bool]:
+        wanted = []
+        for item in selected or []:
+            if isinstance(item, str):
+                wanted.append(item)
+            elif isinstance(item, dict):
+                key = item.get("type") or item.get("key")
+                if key:
+                    wanted.append(str(key))
+        table = {row["key"]: row for row in priced}
+        total = Decimal("0")
+        detail = {}
+        quote = False
+        for key in wanted:
+            row = table.get(key)
+            if not row:
+                continue
+            if row.get("quote"):
+                quote = True
+                detail[key] = f"from {row['price']}"
+                continue
+            amount = money(row["price"])
+            total += amount
+            detail[key] = str(amount)
+        return total, detail, quote
     
     def _calculate_fixed(self, provider_price: str) -> PricingResult:
         """Fixed price model"""
@@ -192,192 +301,248 @@ class PricingEngine:
         
         return self._apply_commission(base_price, {"type": "size_based", "size": size})
     
-    def _calculate_cleaning_price(
-        self,
-        booking_details: Dict[str, Any],
-        pricing_rules: Optional[List[Dict[str, Any]]]
-    ) -> PricingResult:
-        """
-        Algorithmic pricing for cleaning services in ZAR (South Africa).
-        
-        Factors:
-        - House size (bedrooms, bathrooms)
-        - Property type (apartment, townhouse, house)
-        - Clean type (standard, deep, move-in/move-out)
-        - Add-ons (laundry by load count, windows, carpet steam, etc.)
-        """
-        bedrooms = int(booking_details.get("bedrooms", 2))
-        bathrooms = int(booking_details.get("bathrooms", 1))
-        clean_type = booking_details.get("clean_type", "standard").lower()
-        add_ons = booking_details.get("add_ons", [])
-        property_type = booking_details.get("property_type", "apartment").lower()
-        
-        # Base price by bedroom count (Standard Clean) - ZAR South Africa pricing
-        base_prices = {
-            1: Decimal("280"),   # Studio/1BR apartment
-            2: Decimal("420"),   # 2BR apartment/townhouse
-            3: Decimal("580"),   # 3BR house
-            4: Decimal("720"),   # 4BR house
-            5: Decimal("860"),   # 5BR+ house
-        }
-        
-        # Property type multiplier
-        property_multipliers = {
-            "apartment": Decimal("0.9"),
-            "townhouse": Decimal("1.0"),
-            "house": Decimal("1.1"),
-            "villa": Decimal("1.2"),
-        }
-        
-        bedrooms_key = min(bedrooms, 5)
-        base_price = base_prices.get(bedrooms_key, Decimal("580"))
-        property_mult = property_multipliers.get(property_type, Decimal("1.0"))
-        base_price = base_price * property_mult
-        extra_bathrooms = max(int(bathrooms) - 1, 0)
-        if extra_bathrooms:
-            base_price += Decimal("40") * extra_bathrooms
-        
+    def _calculate_cleaning_price(self, details: Dict[str, Any], catalogue: dict, provider_type: str) -> PricingResult:
+        """Hours × rate × clean-type multiplier, then add-ons, then the recurring discount."""
+        domestic = catalogue["domestic"]
+        clean = str(details.get("clean_type") or "standard").lower().replace("-", "_").replace(" ", "_")
+        clean = {"movein": "move_in", "moveout": "move_out", "postconstruction": "post_construction", "deep_clean": "deep"}.get(clean, clean)
+        if clean in set(domestic.get("quote_types") or []):
+            return self._quote(catalogue, provider_type, {
+                "type": "domestic_quote",
+                "currency": "ZAR",
+                "clean_type": clean,
+                "reason": "Post-construction cleaning is quoted from the property. The standard price is not applied.",
+            })
+
+        bedrooms = self._beds(details.get("bedrooms", 2))
+        bathrooms = self._baths(details.get("bathrooms", 1))
+        if bedrooms >= 5:
+            return self._quote(catalogue, provider_type, {
+                "type": "domestic_quote",
+                "currency": "ZAR",
+                "clean_type": clean,
+                "bedrooms": bedrooms,
+                "reason": "Five or more bedrooms need a custom estimate.",
+            }, indicative=str(domestic.get("five_plus_from") or "650"))
+
+        hours = self._domestic_hours(bedrooms, bathrooms, domestic)
+        areas = details.get("living_areas") or []
+        if not isinstance(areas, list):
+            areas = []
+        areas = [str(area) for area in areas][:8]
+        pets = str(details.get("pets", "")).lower() in {"1", "true", "yes", "y"}
+        hours += Decimal(str(domestic.get("living_area_hours") or "0")) * len(areas)
+        if pets:
+            hours += Decimal(str(domestic.get("pet_hours") or "0"))
+        rate = money(domestic["hourly_rate"])
+        multiplier = Decimal(str((domestic.get("multipliers") or {}).get(clean, "1")))
+        base = (hours * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        scaled = (base * multiplier).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        addon_total, addon_detail, _quote_addon = self._addon_sum(details.get("add_ons"), domestic.get("addons") or [])
+        materials = Decimal("0")
+        if str(details.get("materials") or "customer").lower() == "provider":
+            materials = money(domestic.get("provider_materials_fee") or "0")
+        frequency = str(details.get("frequency") or "once_off").lower().replace("-", "_").replace(" ", "_")
+        frequency = {"once": "once_off", "onceoff": "once_off", "biweekly": "fortnightly"}.get(frequency, frequency)
+        discount = Decimal(str((domestic.get("discounts") or {}).get(frequency, "0")))
+        subtotal = scaled + addon_total + materials
+        service = money(subtotal * (Decimal("1") - discount))
+        travel, outside, travel_note = self._travel(details, catalogue)
+        requires_quote = outside
         breakdown = {
-            "type": "cleaning_algorithmic_za",
+            "type": "domestic_hours",
             "currency": "ZAR",
+            "formula": "(hours × hourly rate × multiplier + add-ons + materials) × (1 - recurring discount)",
+            "clean_type": clean,
             "bedrooms": bedrooms,
             "bathrooms": bathrooms,
-            "property_type": property_type,
-            "clean_type": clean_type,
-            "base_price_zar": str(base_price.quantize(Decimal("0.01"))),
+            "property_type": details.get("property_type") or "house",
+            "estimated_hours": str(hours),
+            "hourly_rate": str(rate),
+            "base_before_multiplier": str(base),
+            "multiplier": str(multiplier),
+            "addons": addon_detail,
+            "addon_total": str(money(addon_total)),
+            "materials_fee": str(materials),
+            "frequency": frequency,
+            "recurring_discount": str(discount),
+            "property_size": details.get("property_size"),
+            "living_areas": areas,
+            "pets": pets,
+            "travel_note": travel_note,
+            "approval_rule": "The customer must approve any material change to this scope or price before extra work.",
         }
-        
-        # Clean type surcharges
-        clean_type_surcharges = {
-            "standard": Decimal("0"),
-            "deep": Decimal("200"),
-            "move_in": Decimal("300"),
-            "move_out": Decimal("300"),
-        }
-        
-        surcharge = clean_type_surcharges.get(clean_type, Decimal("0"))
-        if surcharge > 0:
-            base_price = base_price + surcharge
-            breakdown["clean_type_surcharge_zar"] = str(surcharge)
-        
-        # Add-ons with SA pricing
-        total_add_ons = Decimal("0")
-        add_ons_detail = {}
-        
-        if isinstance(add_ons, list):
-            for add_on in add_ons:
-                if isinstance(add_on, dict):
-                    add_on_type = add_on.get("type", "")
-                    if add_on_type == "laundry":
-                        loads = int(add_on.get("loads", 1))
-                        add_on_price = Decimal("60") * Decimal(loads)
-                        key = f"laundry_{loads}loads"
-                    elif add_on_type == "windows":
-                        scope = add_on.get("scope", "interior")
-                        add_on_price = Decimal("80") if scope == "interior" else Decimal("150")
-                        key = f"windows_{scope}"
-                    elif add_on_type == "carpet_steam":
-                        add_on_price = Decimal("200")
-                        key = "carpet_steam"
-                    else:
-                        continue
-                    
-                    total_add_ons += add_on_price
-                    add_ons_detail[key] = str(add_on_price.quantize(Decimal("0.01")))
-        
-        base_price = base_price + total_add_ons
-        
-        if add_ons_detail:
-            breakdown["add_ons_zar"] = add_ons_detail
+        return self._apply_commission(
+            service,
+            breakdown,
+            commission_percent=self._rate(catalogue, provider_type),
+            travel=travel,
+            booking_fee=Decimal("0") if requires_quote and service == 0 else self._fee(catalogue),
+            requires_quote=requires_quote,
+            catalogue_version=int(catalogue.get("version") or 1),
+        )
 
-        frequency = str(booking_details.get("frequency", booking_details.get("recurring", ""))).lower()
-        if frequency in ("weekly", "recurring"):
-            base_price = base_price * Decimal("0.90")
-            breakdown["recurring_discount"] = "10%"
-        
-        return self._apply_commission(base_price, breakdown)
-    
+    def _beds(self, value: Any) -> int:
+        text = str(value).strip().lower()
+        if text in {"studio", "bachelor", "0"}:
+            return 0
+        if text.startswith("5"):
+            return 5
+        return int(text)
+
+    def _baths(self, value: Any) -> int:
+        text = str(value).strip().lower().replace("+", "")
+        return max(int(text or "1"), 1)
+
+    def _domestic_hours(self, bedrooms: int, bathrooms: int, domestic: dict) -> Decimal:
+        rows = domestic.get("hours") or []
+        for row in rows:
+            if int(row["bedrooms"]) == bedrooms and int(row["bathrooms"]) == bathrooms:
+                return Decimal(str(row["hours"]))
+        same = [row for row in rows if int(row["bedrooms"]) == bedrooms]
+        if not same:
+            raise ValueError("No hour estimate for this property. Ask for a quote.")
+        closest = min(same, key=lambda row: abs(int(row["bathrooms"]) - bathrooms))
+        delta = bathrooms - int(closest["bathrooms"])
+        extra = Decimal(str(domestic.get("extra_bathroom_hours") or "0"))
+        return Decimal(str(closest["hours"])) + (extra * Decimal(delta))
+
     def _calculate_car_wash_price(
         self,
-        booking_details: Dict[str, Any],
-        pricing_rules: Optional[List[Dict[str, Any]]]
+        details: Dict[str, Any],
+        catalogue: dict,
+        provider_type: str,
+        provider_price: Optional[str] = None,
     ) -> PricingResult:
-        """
-        Algorithmic pricing for car wash services in ZAR (South Africa).
-        
-        Factors:
-        - Vehicle type (hatchback, sedan, suv, bakkie, luxury)
-        - Package (basic, standard, premium, executive/detail)
-        - Vehicle condition (clean, moderate, dirty, muddy)
-        - Add-ons (engine bay, undercarriage, leather, tire shine, ceramic)
-        """
-        vehicle_type = booking_details.get("vehicle_type", "sedan").lower()
-        package = booking_details.get("package", "standard").lower()
-        vehicle_condition = booking_details.get("vehicle_condition", "moderate").lower()
-        add_ons = booking_details.get("add_ons", [])
-        
-        # Pricing matrix in ZAR: vehicle_type x package (South Africa)
-        # Launch defaults. Hatch and sedan share a price. full/standard and premium/valet are aliases.
-        shared = {
-            "basic": Decimal("120"),
-            "full": Decimal("200"),
-            "premium": Decimal("750"),
-        }
-        pricing_matrix = {
-            "hatchback": shared,
-            "hatch": shared,
-            "sedan": shared,
-            "suv": {"basic": Decimal("150"), "full": Decimal("250"), "premium": Decimal("850")},
-            "bakkie": {"basic": Decimal("170"), "full": Decimal("270"), "premium": Decimal("950")},
-            "minibus": {"basic": Decimal("200"), "full": Decimal("320"), "premium": Decimal("1200")},
-        }
-        package_aliases = {"standard": "full", "valet": "premium", "executive": "premium"}
-        package = package_aliases.get(package, package)
-        vehicle_pricing = pricing_matrix.get(vehicle_type, pricing_matrix["sedan"])
-        base_price = vehicle_pricing.get(package, vehicle_pricing["full"])
-        
+        wash = catalogue["car_wash"]
+        vehicle = str(details.get("vehicle_type") or "sedan").lower()
+        vehicle = {"hatch": "hatchback", "luxury_oversized": "luxury"}.get(vehicle, vehicle)
+        package = str(details.get("package") or "full").lower()
+        package = {"standard": "full", "valet": "premium", "executive": "premium"}.get(package, package)
+        if vehicle in set(wash.get("quote_vehicles") or []):
+            return self._quote(catalogue, provider_type, {
+                "type": "car_wash_quote",
+                "currency": "ZAR",
+                "vehicle_type": vehicle,
+                "package": package,
+                "reason": "Luxury and oversized vehicles are quoted by the provider.",
+            })
+        chosen = next((row for row in wash.get("packages") or [] if row["key"] == package), None)
+        if not chosen or vehicle not in (chosen.get("prices") or {}):
+            raise ValueError("Choose a vehicle and a wash package")
+        suggested = money(chosen["prices"][vehicle])
+        base = self._clamp(suggested, provider_price, catalogue) if provider_price else suggested
+        addon_total, addon_detail, addon_quote = self._addon_sum(details.get("add_ons"), wash.get("addons") or [])
+        service = money(base + addon_total)
+        travel, outside, travel_note = self._travel(details, catalogue)
         breakdown = {
-            "type": "car_wash_algorithmic_za",
+            "type": "car_wash_packages",
             "currency": "ZAR",
-            "vehicle_type": vehicle_type,
+            "vehicle_type": vehicle,
             "package": package,
-            "vehicle_condition": vehicle_condition,
-            "base_price_zar": str(base_price),
+            "package_price": str(base),
+            "sir_package_price": str(suggested),
+            "includes": chosen.get("includes") or [],
+            "addons": addon_detail,
+            "addon_total": str(money(addon_total)),
+            "travel_note": travel_note,
+            "approval_rule": "The customer must approve any material change to this scope or price before extra work.",
         }
-        
-        call_out = Decimal(str(booking_details.get("call_out_fee", "0") or "0"))
-        if call_out > 0:
-            base_price += call_out
-            breakdown["call_out_fee_zar"] = str(call_out.quantize(Decimal("0.01")))
+        if addon_quote:
+            breakdown["quoted_extras"] = "Some extras are quoted and are not included in the total."
+        return self._apply_commission(
+            service,
+            breakdown,
+            commission_percent=self._rate(catalogue, provider_type),
+            travel=travel,
+            booking_fee=self._fee(catalogue),
+            requires_quote=bool(addon_quote or outside),
+            catalogue_version=int(catalogue.get("version") or 1),
+        )
 
-        # Add-ons pricing in ZAR
-        add_on_prices = {
-            "engine_bay": Decimal("50"),
-            "undercarriage": Decimal("40"),
-            "leather_conditioning": Decimal("70"),
-            "tire_shine": Decimal("30"),
-            "window_tint": Decimal("40"),
-            "ceramic_coat": Decimal("150"),
+    def _calculate_cosmetic(
+        self,
+        details: Dict[str, Any],
+        catalogue: dict,
+        provider_type: str,
+        provider_price: Optional[str] = None,
+    ) -> PricingResult:
+        cosmetics = catalogue["cosmetics"]
+        key = details.get("service_key")
+        item = None
+        group = None
+        for name, rows in (cosmetics.get("categories") or {}).items():
+            for row in rows:
+                if row["key"] == key:
+                    item = row
+                    group = name
+                    break
+        if not item or item.get("active") is False:
+            raise ValueError("Choose an active service")
+        suggested = money(item["price"])
+        explicit_min = item.get("min_price")
+        explicit_max = item.get("max_price")
+        if provider_price:
+            price = money(provider_price)
+            if explicit_min is not None or explicit_max is not None:
+                low = money(explicit_min if explicit_min is not None else "0")
+                high = money(explicit_max if explicit_max is not None else "999999")
+                if price < low or price > high:
+                    raise ValueError(f"Provider price must be between {low} and {high}")
+            else:
+                price = self._clamp(suggested, provider_price, catalogue)
+        else:
+            price = suggested
+        extras = []
+        for extra in details.get("extras") or []:
+            extra_key = extra if isinstance(extra, str) else extra.get("key")
+            extras.append(extra_key)
+        allowed_extras = [
+            row for row in (cosmetics.get("variation_extras") or [])
+            if not row.get("groups") or group in row.get("groups")
+        ]
+        extra_total, extra_detail, extra_quote = self._addon_sum(extras, allowed_extras)
+        # Variation answers are stored for the provider. They change the price only when listed as extras.
+        service = money(price + extra_total)
+        mobile = group in set(cosmetics.get("mobile_groups") or []) and bool(details.get("mobile"))
+        travel = Decimal("0")
+        outside = False
+        travel_note = "not_applicable"
+        if mobile:
+            travel, outside, travel_note = self._travel(details, catalogue)
+        requires_quote = bool(item.get("quote") or extra_quote or outside)
+        breakdown = {
+            "type": "cosmetic_menu",
+            "currency": "ZAR",
+            "group": group,
+            "service_key": key,
+            "service_name": item["name"],
+            "duration_minutes": item.get("duration_minutes"),
+            "menu_price": str(price),
+            "sir_price": str(suggested),
+            "provider_priced": bool(provider_price),
+            "variations": {k: details.get(k) for k in (
+                "hair_length", "hair_thickness", "complexity", "hair_supplied_by",
+                "nail_length", "nail_shape", "finish", "lash_set", "removal_required",
+                "event_type",
+            ) if details.get(k)},
+            "extras": extra_detail,
+            "extra_total": str(money(extra_total)),
+            "travel_note": travel_note,
+            "quote": requires_quote,
+            "approval_rule": "The customer must approve any material change to this scope or price before extra work.",
         }
-        
-        total_add_ons = Decimal("0")
-        add_ons_detail = {}
-        
-        if isinstance(add_ons, list):
-            for add_on in add_ons:
-                add_on_key = add_on if isinstance(add_on, str) else add_on.get("type", "")
-                add_on_price = add_on_prices.get(add_on_key, Decimal("0"))
-                if add_on_price > 0:
-                    total_add_ons += add_on_price
-                    add_ons_detail[add_on_key] = str(add_on_price)
-        
-        base_price = base_price + total_add_ons
-        
-        if add_ons_detail:
-            breakdown["add_ons_zar"] = add_ons_detail
-        
-        return self._apply_commission(base_price, breakdown)
-    
+        return self._apply_commission(
+            service,
+            breakdown,
+            commission_percent=self._rate(catalogue, provider_type),
+            travel=travel,
+            booking_fee=self._fee(catalogue),
+            requires_quote=requires_quote,
+            catalogue_version=int(catalogue.get("version") or 1),
+        )
+
+
     def _calculate_provider_defined(
         self,
         booking_details: Dict[str, Any],
@@ -398,29 +563,38 @@ class PricingEngine:
     def _apply_commission(
         self,
         base_price: Decimal,
-        breakdown: Dict[str, Any]
+        breakdown: Dict[str, Any],
+        commission_percent: Optional[Decimal] = None,
+        travel: Decimal = Decimal("0"),
+        booking_fee: Decimal = Decimal("0"),
+        requires_quote: bool = False,
+        catalogue_version: int = 1,
     ) -> PricingResult:
-        """Apply SIR commission to base price"""
-        commission_percent = self.default_commission_percent
-        commission_amount = base_price * (commission_percent / Decimal("100"))
-        provider_gross = base_price - commission_amount
-        
-        # Round to 2 decimal places
-        commission_amount = commission_amount.quantize(Decimal("0.01"))
-        provider_gross = provider_gross.quantize(Decimal("0.01"))
-        base_price = base_price.quantize(Decimal("0.01"))
-        
-        breakdown["commission_percent"] = str(commission_percent)
+        """Commission is on the service value only. Travel is passed to the provider. The booking fee is SIR's."""
+        rate = commission_percent if commission_percent is not None else self.default_commission_percent
+        base_price = money(base_price)
+        travel = money(travel)
+        booking_fee = money(booking_fee)
+        commission_amount = money(base_price * (rate / Decimal("100")))
+        provider_gross = money(base_price - commission_amount + travel)
+        customer_total = money(base_price + travel + booking_fee)
+        breakdown["commission_percent"] = str(rate)
         breakdown["commission_amount"] = str(commission_amount)
         breakdown["provider_gross"] = str(provider_gross)
-        
+        breakdown["travel_fee"] = str(travel)
+        breakdown["booking_fee"] = str(booking_fee)
+        breakdown["customer_total"] = str(customer_total)
         return PricingResult(
             base_price=base_price,
-            commission_percent=commission_percent,
+            commission_percent=rate,
             commission_amount=commission_amount,
             provider_gross=provider_gross,
-            total_to_pay=base_price,
+            total_to_pay=customer_total,
             breakdown=breakdown,
+            travel_fee=travel,
+            booking_fee=booking_fee,
+            requires_quote=requires_quote,
+            catalogue_version=catalogue_version,
         )
     
     def get_recommended_price_range(

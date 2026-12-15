@@ -237,6 +237,33 @@ async def update_provider_profile(
     return {"message": "Profile updated successfully"}
 
 
+class MenuBody(BaseModel):
+    prices: dict[str, str] = {}
+
+
+@router.get("/menu")
+async def get_menu(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_provider),
+):
+    from app.services.catalogue import get_provider_menu
+    return await get_provider_menu(db, current_user.id)
+
+
+@router.put("/menu")
+async def put_menu(
+    body: MenuBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_provider),
+):
+    from app.services.catalogue import get_catalogue, save_provider_menu, validate_menu_prices
+    try:
+        prices = validate_menu_prices(await get_catalogue(db), body.prices)
+        return await save_provider_menu(db, current_user.id, prices)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/logout", response_model=dict)
 async def provider_logout(
     db: AsyncSession = Depends(get_db),
