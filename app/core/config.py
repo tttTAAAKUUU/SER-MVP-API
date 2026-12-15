@@ -1,6 +1,9 @@
 """Application configuration"""
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from typing import Optional
+
+LIVE_SITE = "https://ser-pi-eight.vercel.app"
 
 
 class Settings(BaseSettings):
@@ -31,8 +34,18 @@ class Settings(BaseSettings):
     admin_email: str = "admin@sir.local"
     admin_password: str = ""
 
-    # Public app URL used in email links
-    frontend_url: str = "http://localhost:3000"
+    # Public app URL used in email links. Localhost is the dev default and is not a link a customer can open.
+    frontend_url: str = LIVE_SITE
+
+    @field_validator("frontend_url")
+    @classmethod
+    def use_live_site(cls, value: str) -> str:
+        cleaned = (value or "").strip().rstrip("/")
+        if not cleaned or "localhost" in cleaned or "127.0.0.1" in cleaned:
+            return LIVE_SITE
+        if not cleaned.startswith("http"):
+            return f"https://{cleaned}"
+        return cleaned
     invitation_expire_hours: int = 168
     dispute_window_hours: int = 48
 

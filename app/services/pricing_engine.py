@@ -142,12 +142,20 @@ class PricingEngine:
 
     def _kind(self, category_name: Optional[str], details: Dict[str, Any]) -> Optional[str]:
         cat = (category_name or "").lower()
-        if details.get("service_key") or any(word in cat for word in ("cosmetic", "beauty", "groom")):
+        # Category wins. The booking form keeps vehicle and clean fields together,
+        # so a stray vehicle_type must not turn a domestic job into a car wash.
+        if any(word in cat for word in ("cosmetic", "beauty", "groom")):
             return "cosmetics"
-        if "car wash" in cat or cat.strip() in {"car", "cars"} or details.get("vehicle_type"):
+        if "car wash" in cat or cat.strip() in {"car", "cars"}:
             return "car_wash"
-        if any(word in cat for word in ("domestic", "clean")) or details.get("clean_type"):
+        if any(word in cat for word in ("domestic", "clean")):
             return "domestic"
+        if details.get("service_key"):
+            return "cosmetics"
+        if details.get("clean_type"):
+            return "domestic"
+        if details.get("vehicle_type"):
+            return "car_wash"
         return None
 
     def _quote(self, catalogue: dict, provider_type: str, breakdown: dict, indicative: str = "0") -> PricingResult:
