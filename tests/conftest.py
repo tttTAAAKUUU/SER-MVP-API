@@ -1,3 +1,7 @@
+import os
+
+os.environ["SKIP_SCHEMA_SYNC"] = "1"
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
