@@ -1,4 +1,10 @@
+from app.core.config import LIVE_SITE, Settings
 from app.services.pricing_engine import pricing_engine
+
+
+def test_localhost_email_links_use_the_live_site():
+    assert Settings(frontend_url="http://localhost:3000").frontend_url == LIVE_SITE
+    assert Settings(frontend_url="https://ser-pi-eight.vercel.app").frontend_url == LIVE_SITE
 
 
 def test_car_wash_launch_prices():
@@ -32,6 +38,8 @@ def test_domestic_deep_clean_example():
             "clean_type": "deep",
             "add_ons": ["oven"],
             "frequency": "fortnightly",
+            "vehicle_type": "sedan",
+            "package": "full",
             "total": "1",
             "provider_set_price": "1",
         },
