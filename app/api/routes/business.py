@@ -9,13 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.core.config import settings
-from app.core.deps import require_roles, require_verified
+from app.core.deps import get_current_user, require_roles, require_verified
 from app.core.tokens import expiry, new_secret
 from app.db.database import get_db
 from app.models.booking import BidStatus, Booking, BookingStatus
 from app.models.business import Business, BusinessEmployee, EmployeeInvitation
 from app.models.payment import Payment
 from app.models.user import User
+from app.services.catalogue import business_menu, get_catalogue, validate_menu_prices, write_business_menu
 from app.services.email import send_email
 
 router = APIRouter(prefix="/api/business", tags=["business"])
@@ -180,6 +181,46 @@ async def assign_booking(
     booking.assigned_employee_id = body.employee_user_id
     await db.commit()
     return {"booking_id": booking.id, "assigned_employee_id": booking.assigned_employee_id}
+
+
+class MenuBody(BaseModel):
+    prices: dict[str, str] = {}
+    assignments: dict[str, list[str]] = {}
+
+
+async def pricing_actor(db: AsyncSession, user: User, write: bool) -> tuple[Business, bool]:
+    if user.has_role("BUSINESS"):
+        return await owned_business(db, user.id), True
+    result = await db.execute(
+        select(BusinessEmployee).where(BusinessEmployee.user_id == user.id, BusinessEmployee.is_active == True)
+    )
+    member = result.scalar_one_or_none()
+    if not member or (write and "manage_pricing" not in (member.permissions or [])):
+        raise HTTPException(status_code=403, detail="You cannot change business pricing")
+    business = await db.get(Business, member.business_id)
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+    return business, False
+
+
+@router.get("/menu")
+async def get_menu(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    business, _owner = await pricing_actor(db, user, write=False)
+    return business_menu(business.packages)
+
+
+@router.put("/menu")
+async def put_menu(body: MenuBody, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    business, is_owner = await pricing_actor(db, user, write=True)
+    try:
+        prices = validate_menu_prices(await get_catalogue(db), body.prices)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    current = business_menu(business.packages)
+    assignments = body.assignments if is_owner else current["assignments"]
+    business.packages = write_business_menu(business.packages, prices, assignments)
+    await db.commit()
+    return business_menu(business.packages)
 
 
 def _public_booking(booking: Booking) -> dict:

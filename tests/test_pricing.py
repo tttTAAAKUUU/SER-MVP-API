@@ -20,3 +20,72 @@ def test_independent_commission_is_fifteen_percent():
     result = pricing_engine.calculate_price("SIZE", {"vehicle_type": "sedan", "package": "basic"}, category_name="Car")
     assert result.commission_amount == result.base_price * result.commission_percent / 100
     assert str(result.commission_percent) == "15"
+    assert result.provider_gross == result.base_price - result.commission_amount
+
+
+def test_domestic_deep_clean_example():
+    result = pricing_engine.calculate_price(
+        "SIZE",
+        {
+            "bedrooms": 3,
+            "bathrooms": 2,
+            "clean_type": "deep",
+            "add_ons": ["oven"],
+            "frequency": "fortnightly",
+            "total": "1",
+            "provider_set_price": "1",
+        },
+        category_name="Domestic",
+    )
+    assert str(result.base_price) == "702.15"
+    assert str(result.booking_fee) == "15.00"
+    assert str(result.customer_total) == "717.15"
+    assert result.requires_quote is False
+    assert str(result.commission_percent) == "15"
+
+
+def test_car_wash_extras_and_road_distance():
+    result = pricing_engine.calculate_price(
+        "SIZE",
+        {"vehicle_type": "sedan", "package": "full", "add_ons": ["seat_shampoo"], "road_distance_km": 12, "distance_km": 1},
+        category_name="Car wash",
+    )
+    assert str(result.base_price) == "400.00"
+    assert str(result.travel_fee) == "50.00"
+    assert str(result.customer_total) == "465.00"
+    assert result.breakdown["travel_note"] == "banded"
+
+
+def test_taper_fade_uses_menu_or_provider_price():
+    menu = pricing_engine.calculate_price("PROVIDER_DEFINED", {"service_key": "taper_fade", "total": "5"}, category_name="Cosmetic")
+    assert str(menu.base_price) == "200.00"
+    own = pricing_engine.calculate_price(
+        "PROVIDER_DEFINED", {"service_key": "taper_fade"}, category_name="Cosmetic", provider_price="180"
+    )
+    assert str(own.base_price) == "180.00"
+    try:
+        pricing_engine.calculate_price(
+            "PROVIDER_DEFINED", {"service_key": "taper_fade"}, category_name="Cosmetic", provider_price="10"
+        )
+        raise AssertionError("a price outside the SIR limit should be rejected")
+    except ValueError:
+        pass
+
+
+def test_post_construction_is_a_quote():
+    result = pricing_engine.calculate_price(
+        "SIZE", {"bedrooms": 3, "bathrooms": 2, "clean_type": "post_construction"}, category_name="Domestic"
+    )
+    assert result.requires_quote is True
+    assert str(result.base_price) == "0.00"
+
+
+def test_business_commission_is_twelve_percent():
+    result = pricing_engine.calculate_price(
+        "SIZE",
+        {"bedrooms": 3, "bathrooms": 2, "clean_type": "standard"},
+        category_name="Domestic",
+        provider_type="business",
+    )
+    assert str(result.base_price) == "450.00"
+    assert str(result.commission_percent) == "12"

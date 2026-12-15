@@ -20,6 +20,7 @@ from app.models.payment import Payment
 from app.models.provider import ProviderProfile
 from app.models.referral import Influencer
 from app.models.user import User, UserRole
+from app.services.catalogue import get_catalogue, save_catalogue
 from app.services.email import send_email
 from app.services.payments import payment_service
 
@@ -141,6 +142,22 @@ async def refund(payment_id: int, body: RefundBody, actor: User = Depends(requir
     _audit(db, actor.id, "refund", "payment", payment_id, {"amount_cents": body.amount_cents})
     await db.commit()
     return {"id": record.id, "status": record.status}
+
+
+@router.get("/pricing")
+async def get_pricing(user: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    return await get_catalogue(db)
+
+
+@router.put("/pricing")
+async def put_pricing(body: dict, actor: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    try:
+        saved = await save_catalogue(db, body)
+    except (ValueError, KeyError, ArithmeticError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(db, actor.id, "update_pricing", "catalogue", str(saved.get("version")))
+    await db.commit()
+    return saved
 
 
 @router.post("/settings")
