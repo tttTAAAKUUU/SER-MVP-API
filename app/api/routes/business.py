@@ -97,9 +97,47 @@ async def business_requests(user: User = Depends(require_roles("BUSINESS")), db:
             Booking.category_id.in_(categories),
             Booking.bid_status.in_([BidStatus.OPEN_FOR_BIDS, BidStatus.BIDS_RECEIVED]),
             Booking.provider_id.is_(None),
+            Booking.business_id.is_(None),
         ).order_by(Booking.created_at.desc())
     )
-    return [_public_booking(booking) for booking in result.scalars().all()]
+    prices = business_menu(business.packages)["prices"]
+    rows = []
+    for booking in result.scalars().all():
+        details = booking.booking_details or {}
+        key = details.get("service_key")
+        chosen = details.get("provider_user_id")
+        if chosen and str(chosen) != str(user.id):
+            continue
+        if key and key not in prices:
+            continue
+        rows.append(_public_booking(booking))
+    return rows
+
+
+@router.post("/requests/{booking_id}/accept")
+async def accept_menu_request(
+    booking_id: int,
+    user: User = Depends(require_roles("BUSINESS")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Claim the client's request at the price already on the booking."""
+    business = await owned_business(db, user.id)
+    booking = await db.get(Booking, booking_id)
+    if not booking or booking.provider_id or booking.business_id:
+        raise HTTPException(status_code=400, detail="This request is no longer open")
+    details = booking.booking_details or {}
+    key = details.get("service_key")
+    prices = business_menu(business.packages)["prices"]
+    if key and key not in prices:
+        raise HTTPException(status_code=400, detail="That item is not on your menu")
+    chosen = details.get("provider_user_id")
+    if chosen and str(chosen) != str(user.id):
+        raise HTTPException(status_code=400, detail="This request was sent to someone else")
+    booking.business_id = business.id
+    booking.status = BookingStatus.ACCEPTED_BY_PROVIDER
+    booking.bid_status = BidStatus.PROVIDER_SELECTED
+    await db.commit()
+    return _public_booking(booking)
 
 
 @router.get("/bookings")
