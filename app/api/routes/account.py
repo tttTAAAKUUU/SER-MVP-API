@@ -1,4 +1,5 @@
 """Email verification, password reset, Google sign-in and account lifecycle"""
+import asyncio
 from datetime import datetime
 
 import httpx
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.api.routes.auth import _limit, _tokens
+from app.schemas.auth import TokenResponse
 from app.core.config import settings
 from app.core.deps import get_current_user
 from app.core.security import hash_password
@@ -48,7 +50,7 @@ class RoleBody(BaseModel):
     role: str
 
 
-@router.post("/verify-email")
+@router.post("/verify-email", response_model=TokenResponse)
 async def verify_email(body: TokenBody, db: AsyncSession = Depends(get_db)):
     token = await _consume_token(db, body.token, "verify")
     user = await db.get(User, token.user_id)
@@ -56,8 +58,14 @@ async def verify_email(body: TokenBody, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Invalid token")
     user.email_verified = True
     await db.commit()
-    await send_email(db, user.email, "welcome", name=user.first_name)
-    return {"verified": True}
+    try:
+        await asyncio.wait_for(
+            send_email(db, user.email, "welcome", name=user.first_name),
+            timeout=8,
+        )
+    except Exception:
+        pass
+    return _tokens(user)
 
 
 @router.post("/forgot-password")

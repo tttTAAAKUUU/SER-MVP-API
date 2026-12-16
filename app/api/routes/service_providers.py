@@ -9,7 +9,8 @@ from app.db.database import get_db
 from app.models.user import User, UserRole
 from app.models.provider import ProviderProfile, ProviderService
 from app.models.service import Service, ServiceCategory
-from app.models.booking import Booking, BookingStatus
+from app.models.booking import BidStatus, Booking, BookingStatus
+from app.services.catalogue import get_provider_menu
 from app.services.eligibility import eligible_requests
 from app.models.bid import ProviderBid
 from app.models.rating import Rating
@@ -281,8 +282,13 @@ async def get_available_jobs(
 ):
     """Get available job requests for provider"""
     bookings = await eligible_requests(db, current_user.id)
+    menu = (await get_provider_menu(db, current_user.id))["prices"]
     jobs = []
     for booking in bookings:
+        details = booking.booking_details or {}
+        key = details.get("service_key")
+        if key and key not in menu:
+            continue
         service = await db.get(Service, booking.service_id)
         category = await db.get(ServiceCategory, booking.category_id)
         name = (category.name if category else "") .lower()
@@ -296,7 +302,8 @@ async def get_available_jobs(
             category_key = "grooming"
         jobs.append({
             "id": booking.id,
-            "title": service.name if service else "Service request",
+            "title": details.get("service_key") or (service.name if service else "Service request"),
+            "menu_item": details.get("service_key") or details.get("clean_type") or details.get("package"),
             "category": category_key,
             "area": booking.requested_address or "",
             "distance": 0,
@@ -306,6 +313,31 @@ async def get_available_jobs(
             "booking_details": booking.booking_details,
         })
     return jobs
+
+
+@router.post("/jobs/{booking_id}/accept")
+async def accept_menu_job(
+    booking_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_provider),
+):
+    """Take the job at the price already calculated from the client's menu choices."""
+    booking = await db.get(Booking, booking_id)
+    if not booking or booking.provider_id or booking.business_id:
+        raise HTTPException(status_code=400, detail="This request is no longer open")
+    details = booking.booking_details or {}
+    chosen = details.get("provider_user_id")
+    if chosen and str(chosen) != str(current_user.id):
+        raise HTTPException(status_code=400, detail="This request was sent to someone else")
+    key = details.get("service_key")
+    menu = (await get_provider_menu(db, current_user.id))["prices"]
+    if key and key not in menu:
+        raise HTTPException(status_code=400, detail="That item is not on your menu")
+    booking.provider_id = current_user.id
+    booking.status = BookingStatus.ACCEPTED_BY_PROVIDER
+    booking.bid_status = BidStatus.PROVIDER_SELECTED
+    await db.commit()
+    return {"message": "Accepted at the menu price", "price": booking.estimated_price}
 
 
 @router.get("/appointments", response_model=list)
