@@ -51,6 +51,45 @@ def _kind(category: str) -> str:
     return "cosmetics"
 
 
+@router.get("/api/directory")
+async def directory(db: AsyncSession = Depends(get_db)):
+    """People and businesses that actually exist. No sample shops."""
+    items = []
+    profiles = await db.execute(select(ProviderProfile))
+    for profile in profiles.scalars().all():
+        person = await db.get(User, profile.user_id)
+        if not person or not person.is_active:
+            continue
+        status_name = profile.verification_status.value if profile.verification_status else "PENDING"
+        items.append({
+            "id": f"provider-{person.id}",
+            "type": "individual",
+            "name": profile.business_name or f"{person.first_name} {person.last_name}".strip(),
+            "location": profile.service_area or "South Africa",
+            "rating": profile.average_rating or "0.0",
+            "tag": status_name,
+            "image": profile.profile_image_url,
+            "description": profile.bio or "",
+            "offersHomeService": True,
+            "offersInStore": False,
+        })
+    businesses = await db.execute(select(Business))
+    for business in businesses.scalars().all():
+        items.append({
+            "id": f"business-{business.id}",
+            "type": "business",
+            "name": business.name,
+            "location": business.location or "South Africa",
+            "rating": business.average_rating or "0.0",
+            "tag": business.kyb_status or "BUSINESS",
+            "image": business.logo_url,
+            "description": business.description or "",
+            "offersHomeService": True,
+            "offersInStore": True,
+        })
+    return items
+
+
 @router.get("/api/catalogue")
 async def catalogue(db: AsyncSession = Depends(get_db)):
     """Public launch menu. Prices are the saved catalogue, or the launch defaults."""
