@@ -15,7 +15,7 @@ from app.core.security import hash_password
 from app.db.database import get_db
 from app.models.booking import Booking
 from app.models.business import Business
-from app.models.ops import AuditLog, PlatformSetting
+from app.models.ops import AuditLog, EmailLog, PlatformSetting
 from app.models.payment import Payment
 from app.models.provider import ProviderProfile
 from app.models.referral import Influencer
@@ -59,6 +59,20 @@ class ReassignBody(BaseModel):
 
 def _audit(db, actor_id: int, action: str, entity: str, entity_id: str, meta: Optional[dict] = None) -> None:
     db.add(AuditLog(actor_id=actor_id, action=action, entity=entity, entity_id=str(entity_id), meta=meta or {}))
+
+
+@router.get("/email-logs")
+async def email_logs(user: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(EmailLog).order_by(EmailLog.created_at.desc()).limit(100))
+    return [{
+        "id": row.id,
+        "recipient": row.recipient,
+        "template": row.template,
+        "status": row.status,
+        "attempts": row.attempts,
+        "error": row.error,
+        "created_at": row.created_at,
+    } for row in result.scalars().all()]
 
 
 @router.get("/users")
