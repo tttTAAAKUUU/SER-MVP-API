@@ -1,5 +1,7 @@
 """Central transactional email. One sender, logged attempts, no keys in responses."""
 import asyncio
+import logging
+import re
 from typing import Optional
 
 import resend
@@ -7,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.ops import EmailLog
+
+logger = logging.getLogger("ser.email")
+_SECRET = re.compile(r"re_[A-Za-z0-9_]+")
 
 
 def _layout(title: str, inner: str) -> str:
@@ -76,16 +81,34 @@ def send_verification_email(recipient: str, verification_url: str):
     return _deliver(recipient, subject, html)
 
 
+def _safe_error(exc: Exception) -> str:
+    text = _SECRET.sub("[redacted]", f"{type(exc).__name__}: {exc}")
+    return text[:300]
+
+
+def _result_id(result) -> Optional[str]:
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        if result.get("skipped"):
+            return None
+        return result.get("id")
+    return getattr(result, "id", None)
+
+
 def _deliver(recipient: str, subject: str, html: str):
     if not settings.resend_api_key:
         return {"skipped": True}
     resend.api_key = settings.resend_api_key
-    return resend.Emails.send({
+    result = resend.Emails.send({
         "from": settings.email_from,
         "to": [recipient],
         "subject": subject,
         "html": html,
     })
+    if not _result_id(result):
+        raise RuntimeError("Resend did not return an email id")
+    return result
 
 
 async def send_email(db: Optional[AsyncSession], recipient: str, template: str, **kwargs) -> str:
@@ -95,6 +118,8 @@ async def send_email(db: Optional[AsyncSession], recipient: str, template: str, 
     attempts = 0
     if not settings.resend_api_key:
         error = "RESEND_API_KEY is not set"
+        if settings.debug and kwargs.get("url"):
+            logger.warning("Email skipped for %s (%s). Open %s", recipient, template, kwargs["url"])
     else:
         for attempt in range(1, 4):
             attempts = attempt
@@ -105,7 +130,8 @@ async def send_email(db: Optional[AsyncSession], recipient: str, template: str, 
                 break
             except Exception as exc:
                 status = "failed"
-                error = type(exc).__name__
+                error = _safe_error(exc)
+                logger.warning("Email %s to %s failed: %s", template, recipient, error)
                 await asyncio.sleep(0.2 * attempt)
     if db is not None:
         db.add(EmailLog(recipient=recipient, template=template, status=status, attempts=max(attempts, 1), error=error))

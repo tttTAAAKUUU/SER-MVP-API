@@ -90,13 +90,18 @@ async def resend_verification(body: EmailBody, request: Request, db: AsyncSessio
         raw, hashed = new_secret()
         db.add(AuthToken(user_id=user.id, purpose="verify", token_hash=hashed, expires_at=expiry(24)))
         await db.commit()
-        await send_email(
+        verify_url = f"{public_app_url(user.role.value)}/verify-email?token={raw}"
+        email_status = await send_email(
             db,
             user.email,
             "email_verification",
             name=user.first_name,
-            url=f"{public_app_url(user.role.value)}/verify-email?token={raw}",
+            url=verify_url,
         )
+        payload = {"ok": True, "email_status": email_status}
+        if settings.debug and email_status != "sent":
+            payload["verify_url"] = verify_url
+        return payload
     return {"ok": True}
 
 

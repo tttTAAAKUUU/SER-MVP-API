@@ -104,3 +104,5 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     user: UserResponse
+    email_status: Optional[str] = None
+    verify_url: Optional[str] = None

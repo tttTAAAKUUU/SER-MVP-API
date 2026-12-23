@@ -41,7 +41,7 @@ def _limit(request: Request, bucket: str, limit: int = 10) -> None:
     _buckets[key] = hits
 
 
-def _tokens(user: User) -> TokenResponse:
+def _tokens(user: User, email_status: Optional[str] = None, verify_url: Optional[str] = None) -> TokenResponse:
     access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
     refresh_token = create_refresh_token({"sub": str(user.id), "role": user.role.value})
     return TokenResponse(
@@ -58,6 +58,8 @@ def _tokens(user: User) -> TokenResponse:
             email_verified=bool(user.email_verified),
             created_at=user.created_at,
         ),
+        email_status=email_status,
+        verify_url=verify_url,
     )
 
 
@@ -307,12 +309,13 @@ async def register(
     db.add(AuthToken(user_id=user.id, purpose="verify", token_hash=hashed, expires_at=expiry(24)))
     await db.commit()
     await db.refresh(user)
-    await send_email(
+    verify_url = f"{public_app_url(user.role.value)}/verify-email?token={raw}"
+    email_status = await send_email(
         db,
         user.email,
         "email_verification",
         name=user.first_name,
-        url=f"{public_app_url(user.role.value)}/verify-email?token={raw}",
+        url=verify_url,
     )
     if user_role == UserRole.PROVIDER:
         await send_email(db, user.email, "provider_registration", name=user.first_name)
@@ -320,7 +323,8 @@ async def register(
         await send_email(db, user.email, "business_registration", name=user.first_name, business_name=payload.business_name or "")
     elif user_role == UserRole.DRIVER:
         await send_email(db, user.email, "driver_registration", name=user.first_name)
-    return _tokens(user)
+    local_link = verify_url if settings.debug and email_status != "sent" else None
+    return _tokens(user, email_status=email_status, verify_url=local_link)
 
 
 class RefreshBody(BaseModel):
