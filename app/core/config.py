@@ -79,6 +79,15 @@ class Settings(BaseSettings):
     influencer_commission_percent: str = "5"
     referral_expire_days: int = 30
 
+    # Laundry delivery. Amounts are ZAR.
+    laundry_price_per_bag: str = "80"
+    laundry_price_per_shoe_pair: str = "40"
+    driver_collection_fee: str = "45"
+    driver_return_fee: str = "45"
+    delivery_upload_max_bytes: int = 5_000_000
+    routing_api_url: str = ""
+    routing_api_key: str = ""
+
     class Config:
         env_file = ".env"
         case_sensitive = False

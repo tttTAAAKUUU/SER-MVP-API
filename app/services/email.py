@@ -53,6 +53,8 @@ def render_template(template: str, **kwargs) -> tuple[str, str]:
         "dispute": ("Dispute opened", _layout("Dispute", f"<p>{kwargs.get('summary', 'A dispute was opened on a booking.')}</p>")),
         "review_request": ("How was the service?", _layout("Leave a review", f"<p>{kwargs.get('summary', 'Your booking is complete. A review helps the next customer.')}</p>")),
         "referral": ("Referral update", _layout("Referral", f"<p>{kwargs.get('summary', 'There is an update on your referral.')}</p>")),
+        "driver_registration": ("Driver application received", _layout("Driver registration", f"<p>Hi {name}, complete onboarding. SIR must verify you before you can accept jobs.</p>")),
+        "laundry_order": ("Laundry order update", _layout("Laundry update", f"<p>{kwargs.get('summary', 'Your laundry order was updated.')}</p>")),
     }
     if template not in templates:
         raise ValueError(f"Unknown email template: {template}")
