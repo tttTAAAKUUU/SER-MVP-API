@@ -79,6 +79,7 @@ class Settings(BaseSettings):
 
     # Google Identity Services
     google_client_id: str = ""
+    google_maps_api_key: str = ""
 
     # VerifyNow KYC. Empty key means manual review, not a live check.
     verifynow_api_key: str = ""

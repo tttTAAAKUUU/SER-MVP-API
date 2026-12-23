@@ -23,7 +23,7 @@ from app.schemas.bid import (
 from app.services.pricing_engine import pricing_engine
 from app.services.request_matching import request_matcher
 from app.services.notification_service import notification_service
-from app.services.eligibility import eligible_requests, is_verified, profile_for_user, service_ids_for_provider
+from app.services.eligibility import eligible_requests, profile_for_user, service_ids_for_provider
 from app.services.payments import payment_service
 from app.services.referrals import schedule_commission
 from app.core.config import settings
@@ -199,8 +199,8 @@ async def place_bid(
     provider_id = current_user.id
     if current_user.has_role("PROVIDER"):
         profile = await profile_for_user(db, current_user.id)
-        if not is_verified(profile):
-            raise HTTPException(status_code=403, detail="Unverified providers cannot bid")
+        if not profile:
+            raise HTTPException(status_code=403, detail="Finish provider setup before bidding")
         if booking.service_id not in await service_ids_for_provider(db, current_user.id):
             raise HTTPException(status_code=403, detail="This request is outside your services")
     else:

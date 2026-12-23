@@ -79,10 +79,7 @@ class RequestMatcher:
             if not user or user.role != UserRole.PROVIDER or not user.is_active:
                 continue
             
-            # Check verification status
-            kyc = getattr(profile, "kyc_status", None)
-            if kyc != "VERIFIED" and profile.verification_status.value != "VERIFIED":
-                continue
+            # KYC review is paused. Matching still requires an active provider profile.
             
             # Check service area (simple distance check)
             if self._is_within_service_area(
