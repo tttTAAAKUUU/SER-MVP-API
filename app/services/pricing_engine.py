@@ -1,4 +1,4 @@
-"""Dynamic pricing engine for SIR marketplace.
+"""Dynamic pricing engine for SER marketplace.
 
 Commercial amounts come from the catalogue (database when an admin has saved one,
 otherwise the launch catalogue). Callers pass that catalogue in. This module does
@@ -450,6 +450,7 @@ class PricingEngine:
             "package": package,
             "package_price": str(base),
             "sir_package_price": str(suggested),
+            "ser_package_price": str(suggested),
             "includes": chosen.get("includes") or [],
             "addons": addon_detail,
             "addon_total": str(money(addon_total)),
@@ -528,6 +529,7 @@ class PricingEngine:
             "duration_minutes": item.get("duration_minutes"),
             "menu_price": str(price),
             "sir_price": str(suggested),
+            "ser_price": str(suggested),
             "provider_priced": bool(provider_price),
             "variations": {k: details.get(k) for k in (
                 "hair_length", "hair_thickness", "complexity", "hair_supplied_by",
@@ -578,7 +580,7 @@ class PricingEngine:
         requires_quote: bool = False,
         catalogue_version: int = 1,
     ) -> PricingResult:
-        """Commission is on the service value only. Travel is passed to the provider. The booking fee is SIR's."""
+        """Commission is on the service value only. Travel is passed to the provider. The booking fee is SER's."""
         rate = commission_percent if commission_percent is not None else self.default_commission_percent
         base_price = money(base_price)
         travel = money(travel)

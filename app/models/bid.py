@@ -1,5 +1,5 @@
 """Provider bid model for request-based bidding"""
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Enum, Text
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text
 from datetime import datetime
 import enum
 
@@ -28,7 +28,7 @@ class ProviderBid(Base):
     estimated_duration_minutes = Column(Integer, nullable=True)
     
     # Status
-    status = Column(Enum(BidStatus), default=BidStatus.PENDING, index=True)
+    status = Column(String(32), default=BidStatus.PENDING.value, index=True)
     
     # Timestamps
     created_at = Column(DateTime, default=datetime.utcnow, index=True)

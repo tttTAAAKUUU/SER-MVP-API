@@ -1,1 +1,1 @@
-"""SIR Backend Application"""
+"""SER Backend Application"""

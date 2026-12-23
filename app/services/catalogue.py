@@ -79,7 +79,7 @@ LAUNCH_CATALOGUE: dict[str, Any] = {
             {"max_km": "15", "fee": "50"},
             {"max_km": "20", "fee": "80"},
         ],
-        # Provider menu prices must sit inside this multiple of the SIR price.
+        # Provider menu prices must sit inside this multiple of the SER price.
         "provider_price_ratio": ["0.5", "2"],
     },
     "domestic": {
@@ -361,6 +361,23 @@ def validate_menu_prices(catalogue: dict, prices: dict) -> dict:
     return clean
 
 
+def booking_label(catalogue: dict, details: Optional[dict], fallback: Optional[str] = None) -> str:
+    payload = details or {}
+    key = payload.get("service_key") or payload.get("clean_type") or payload.get("package")
+    if key:
+        item = find_item(catalogue, str(key))
+        if item and item.get("name"):
+            return str(item["name"])
+        for service in catalogue.get("domestic", {}).get("services", []):
+            if service.get("key") == key:
+                return str(service.get("name") or key)
+        for package in catalogue.get("car_wash", {}).get("packages", []):
+            if package.get("key") == key:
+                return str(package.get("name") or key)
+        return str(key).replace("_", " ")
+    return fallback or "Service request"
+
+
 def group_for(catalogue: dict, service_key: str) -> Optional[str]:
     for group, items in catalogue.get("cosmetics", {}).get("categories", {}).items():
         if any(item["key"] == service_key for item in items):
@@ -400,8 +417,11 @@ async def save_provider_menu(db: AsyncSession, user_id: int, prices: dict) -> di
 
 
 def business_menu(packages: Any) -> dict:
-    if isinstance(packages, dict) and isinstance(packages.get("sir_menu"), dict):
-        menu = packages["sir_menu"]
+    stored = None
+    if isinstance(packages, dict):
+        stored = packages.get("ser_menu") or packages.get("sir_menu")
+    if isinstance(stored, dict):
+        menu = stored
         return {
             "prices": _menu_prices(menu),
             "assignments": menu.get("assignments") if isinstance(menu.get("assignments"), dict) else {},
@@ -411,10 +431,12 @@ def business_menu(packages: Any) -> dict:
 
 def write_business_menu(packages: Any, prices: dict, assignments: dict) -> dict:
     base = dict(packages) if isinstance(packages, dict) else {"legacy_packages": packages or []}
-    base["sir_menu"] = {
+    menu = {
         "prices": {str(key): str(money(value)) for key, value in prices.items()},
         "assignments": assignments or {},
     }
+    base["ser_menu"] = menu
+    base["sir_menu"] = menu
     return base
 
 

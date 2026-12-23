@@ -1,4 +1,4 @@
-"""SIR Backend - FastAPI Application"""
+"""SER Backend - FastAPI Application"""
 import os
 from contextlib import asynccontextmanager
 
@@ -53,15 +53,20 @@ cors_origins = [
     "http://127.0.0.1:3005",
     # Vercel deployment
     "https://*.vercel.app",  # All Vercel preview deployments
-    "https://store-portal.vercel.app",  # Production store portal (update with actual domain)
+    "https://store-portal.vercel.app",
+    "https://ser-store-portal.vercel.app",
+    "https://ser-dashboard.vercel.app",
+    "https://ser-pi-eight.vercel.app",
     # Add your production domains here
     # "https://your-store-portal-domain.com",
     # "https://your-api-domain.com",
 ]
 
 # Add CORS  middleware
-if settings.frontend_url and settings.frontend_url not in cors_origins:
-    cors_origins.append(settings.frontend_url.rstrip("/"))
+for origin in (settings.frontend_url, settings.dashboard_url, settings.store_portal_url):
+    cleaned = (origin or "").rstrip("/")
+    if cleaned and cleaned not in cors_origins:
+        cors_origins.append(cleaned)
 
 app.add_middleware(
     CORSMiddleware,
@@ -110,7 +115,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 async def root():
     """Root endpoint"""
     return {
-        "message": "Welcome to SIR API",
+        "message": "Welcome to SER API",
         "docs": "/docs",
         "version": settings.api_version,
     }

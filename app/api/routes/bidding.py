@@ -1,5 +1,6 @@
 """Bidding and request-based matching endpoints"""
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import String, cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from decimal import Decimal
@@ -214,7 +215,7 @@ async def place_bid(
         select(ProviderBid).where(
             ProviderBid.booking_id == booking_id,
             ProviderBid.provider_id == provider_id,
-            ProviderBid.status == ProviderBidStatus.PENDING,
+            cast(ProviderBid.status, String) == ProviderBidStatus.PENDING.value,
         )
     )
     if existing.scalar_one_or_none():
@@ -259,7 +260,7 @@ async def get_booking_bids(
     result = await db.execute(
         select(ProviderBid).where(
             (ProviderBid.booking_id == booking_id) &
-            (ProviderBid.status == ProviderBidStatus.PENDING)
+            (cast(ProviderBid.status, String) == ProviderBidStatus.PENDING.value)
         ).order_by(ProviderBid.created_at.desc())
     )
     bids = result.scalars().all()
@@ -322,7 +323,7 @@ async def select_bid(
         select(ProviderBid).where(
             (ProviderBid.booking_id == booking_id) &
             (ProviderBid.provider_id == provider_id) &
-            (ProviderBid.status == ProviderBidStatus.PENDING)
+            (cast(ProviderBid.status, String) == ProviderBidStatus.PENDING.value)
         )
     )
     selected_bid = result.scalar_one_or_none()
@@ -341,7 +342,7 @@ async def select_bid(
         select(ProviderBid).where(
             (ProviderBid.booking_id == booking_id) &
             (ProviderBid.provider_id != provider_id) &
-            (ProviderBid.status == ProviderBidStatus.PENDING)
+            (cast(ProviderBid.status, String) == ProviderBidStatus.PENDING.value)
         )
     )
     other_bids = result.scalars().all()

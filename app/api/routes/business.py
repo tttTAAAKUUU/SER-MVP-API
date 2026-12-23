@@ -89,18 +89,16 @@ async def business_profile(user: User = Depends(require_roles("BUSINESS")), db: 
 @router.get("/requests")
 async def business_requests(user: User = Depends(require_roles("BUSINESS")), db: AsyncSession = Depends(get_db)):
     business = await owned_business(db, user.id)
-    categories = business.category_ids or []
-    if not categories:
+    prices = business_menu(business.packages)["prices"]
+    if not prices:
         return []
     result = await db.execute(
         select(Booking).where(
-            Booking.category_id.in_(categories),
             Booking.bid_status.in_([BidStatus.OPEN_FOR_BIDS, BidStatus.BIDS_RECEIVED]),
             Booking.provider_id.is_(None),
             Booking.business_id.is_(None),
         ).order_by(Booking.created_at.desc())
     )
-    prices = business_menu(business.packages)["prices"]
     rows = []
     for booking in result.scalars().all():
         details = booking.booking_details or {}
@@ -108,7 +106,7 @@ async def business_requests(user: User = Depends(require_roles("BUSINESS")), db:
         chosen = details.get("provider_user_id")
         if chosen and str(chosen) != str(user.id):
             continue
-        if key and key not in prices:
+        if not key or key not in prices:
             continue
         rows.append(_public_booking(booking))
     return rows
@@ -264,6 +262,7 @@ async def put_menu(body: MenuBody, user: User = Depends(get_current_user), db: A
 def _public_booking(booking: Booking) -> dict:
     return {
         "id": booking.id,
+        "customer_id": booking.customer_id,
         "status": booking.status.value if hasattr(booking.status, "value") else booking.status,
         "bid_status": booking.bid_status.value if booking.bid_status else None,
         "service_id": booking.service_id,

@@ -14,11 +14,11 @@ def _layout(title: str, inner: str) -> str:
 <html><body style="margin:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px;">
 <table role="presentation" width="100%" style="max-width:560px;background:#ffffff;border:4px solid #111;">
-<tr><td style="background:#111;color:#fff;padding:16px 20px;font-weight:800;letter-spacing:1px;">SIR</td></tr>
+<tr><td style="background:#111;color:#fff;padding:16px 20px;font-weight:800;letter-spacing:1px;">SER</td></tr>
 <tr><td style="padding:24px;color:#111;font-size:15px;line-height:1.5;">
 <h1 style="font-size:22px;margin:0 0 12px;">{title}</h1>
 {inner}
-<p style="color:#666;font-size:12px;margin-top:24px;">SIR · services at home, South Africa</p>
+<p style="color:#666;font-size:12px;margin-top:24px;">SER · services at home, South Africa</p>
 </td></tr></table></td></tr></table></body></html>"""
 
 
@@ -33,15 +33,15 @@ def render_template(template: str, **kwargs) -> tuple[str, str]:
     url = kwargs.get("url", "")
     name = kwargs.get("name", "there")
     templates = {
-        "email_verification": ("Verify your SIR email", _layout("Verify your email", f"<p>Hi {name}, confirm this address to book and bid on SIR.</p>{_button(url, 'Verify email')}")),
-        "password_reset": ("Reset your SIR password", _layout("Reset your password", f"<p>Hi {name}, this link expires in one hour.</p>{_button(url, 'Reset password')}<p>If you did not ask for this, ignore the email.</p>")),
-        "welcome": ("Welcome to SIR", _layout("Welcome to SIR", f"<p>Hi {name}, your account is ready.</p>")),
+        "email_verification": ("Verify your SER email", _layout("Verify your email", f"<p>Hi {name}, confirm this address to book and take jobs on SER.</p>{_button(url, 'Verify email')}")),
+        "password_reset": ("Reset your SER password", _layout("Reset your password", f"<p>Hi {name}, this link expires in one hour.</p>{_button(url, 'Reset password')}<p>If you did not ask for this, ignore the email.</p>")),
+        "welcome": ("Welcome to SER", _layout("Welcome to SER", f"<p>Hi {name}, your account is ready.</p>")),
         "provider_registration": ("Provider application received", _layout("Provider registration", f"<p>Hi {name}, we received your provider profile. Verification is required before you can accept jobs.</p>")),
         "kyc_submitted": ("Verification submitted", _layout("Verification submitted", "<p>We received your verification. Identity verification is not a criminal-record check.</p>")),
         "kyc_approved": ("You are verified", _layout("Verification approved", f"<p>Hi {name}, you can now bid on jobs that match your services.</p>")),
         "kyc_rejected": ("Verification needs another look", _layout("Verification not approved", f"<p>Hi {name}, {kwargs.get('reason', 'please resubmit your details.')}</p>")),
         "business_registration": ("Business account created", _layout("Business registration", f"<p>Hi {name}, {kwargs.get('business_name', 'your business')} is registered.</p>")),
-        "employee_invitation": ("You are invited to a SIR business", _layout("Join your team", f"<p>{kwargs.get('business_name', 'A business')} invited you as {kwargs.get('role_name', 'an employee')}.</p>{_button(url, 'Accept invitation')}")),
+        "employee_invitation": ("You are invited to a SER business", _layout("Join your team", f"<p>{kwargs.get('business_name', 'A business')} invited you as {kwargs.get('role_name', 'an employee')}.</p>{_button(url, 'Accept invitation')}")),
         "employee_activated": ("Employee account active", _layout("You are on the team", f"<p>Hi {name}, your employee dashboard is ready.</p>")),
         "new_service_request": ("New service request", _layout("New request", f"<p>{kwargs.get('summary', 'A customer posted a request in your service area.')}</p>")),
         "new_bid": ("New bid on your request", _layout("New bid", f"<p>{kwargs.get('summary', 'A provider bid on your request.')}</p>")),
@@ -53,12 +53,21 @@ def render_template(template: str, **kwargs) -> tuple[str, str]:
         "dispute": ("Dispute opened", _layout("Dispute", f"<p>{kwargs.get('summary', 'A dispute was opened on a booking.')}</p>")),
         "review_request": ("How was the service?", _layout("Leave a review", f"<p>{kwargs.get('summary', 'Your booking is complete. A review helps the next customer.')}</p>")),
         "referral": ("Referral update", _layout("Referral", f"<p>{kwargs.get('summary', 'There is an update on your referral.')}</p>")),
-        "driver_registration": ("Driver application received", _layout("Driver registration", f"<p>Hi {name}, complete onboarding. SIR must verify you before you can accept jobs.</p>")),
+        "driver_registration": ("Driver application received", _layout("Driver registration", f"<p>Hi {name}, complete onboarding. SER must verify you before you can accept jobs.</p>")),
         "laundry_order": ("Laundry order update", _layout("Laundry update", f"<p>{kwargs.get('summary', 'Your laundry order was updated.')}</p>")),
     }
     if template not in templates:
         raise ValueError(f"Unknown email template: {template}")
     return templates[template]
+
+
+def public_app_url(role: Optional[str] = None) -> str:
+    wanted = (role or "").upper()
+    if wanted == "PROVIDER":
+        return settings.dashboard_url.rstrip("/")
+    if wanted in {"BUSINESS", "EMPLOYEE"}:
+        return settings.store_portal_url.rstrip("/")
+    return settings.frontend_url.rstrip("/")
 
 
 def send_verification_email(recipient: str, verification_url: str):

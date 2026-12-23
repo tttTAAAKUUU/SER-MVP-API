@@ -10,7 +10,7 @@ from app.models.user import User, UserRole
 from app.models.provider import ProviderProfile, ProviderService
 from app.models.service import Service, ServiceCategory
 from app.models.booking import BidStatus, Booking, BookingStatus
-from app.services.catalogue import get_provider_menu
+from app.services.catalogue import booking_label, get_catalogue, get_provider_menu
 from app.services.eligibility import eligible_requests
 from app.models.bid import ProviderBid
 from app.models.rating import Rating
@@ -136,9 +136,10 @@ async def provider_login(
             email=user.email,
             first_name=user.first_name,
             last_name=user.last_name,
-            phone=user.phone,
+            phone=user.phone or "",
             role=user.role.value,
             is_active=user.is_active,
+            email_verified=bool(user.email_verified),
             created_at=user.created_at,
         )
     )
@@ -156,14 +157,18 @@ async def get_provider_profile(
     )
     provider_profile = result.scalar_one_or_none()
 
-    # Get provider services
-    result = await db.execute(
-        select(ProviderService).where(
-            (ProviderService.provider_id == current_user.id) &
-            (ProviderService.is_active == True)
+    # Get provider services. ProviderService.provider_id is the profile id, not the user id.
+    services = []
+    if provider_profile:
+        result = await db.execute(
+            select(ProviderService, Service)
+            .join(Service, Service.id == ProviderService.service_id)
+            .where(
+                (ProviderService.provider_id == provider_profile.id) &
+                (ProviderService.is_active == True)
+            )
         )
-    )
-    services = result.scalars().all()
+        services = result.all()
 
     # Get ratings
     result = await db.execute(
@@ -180,6 +185,13 @@ async def get_provider_profile(
             "name": f"{current_user.first_name} {current_user.last_name}",
             "email": current_user.email,
             "phone": current_user.phone,
+            "email_verified": bool(current_user.email_verified),
+            "kyc_status": provider_profile.kyc_status if provider_profile else "NOT_STARTED",
+            "verification_status": (
+                provider_profile.verification_status.value
+                if provider_profile and provider_profile.verification_status
+                else "PENDING"
+            ),
             "profile": {
                 "first_name": current_user.first_name,
                 "last_name": current_user.last_name,
@@ -191,11 +203,11 @@ async def get_provider_profile(
             },
             "services": [
                 {
-                    "id": s.id,
-                    "name": s.service.name if s.service else "Unknown",
-                    "is_active": s.is_active,
+                    "id": row.id,
+                    "name": service.name if service else "Unknown",
+                    "is_active": row.is_active,
                 }
-                for s in services
+                for row, service in services
             ],
         }
     }
@@ -242,6 +254,66 @@ class MenuBody(BaseModel):
     prices: dict[str, str] = {}
 
 
+class OnboardingBody(BaseModel):
+    domains: list[str] = []
+    service_area: Optional[str] = None
+    bio: Optional[str] = None
+    phone: Optional[str] = None
+
+
+@router.get("/onboarding")
+async def get_onboarding(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_provider),
+):
+    from app.services.eligibility import is_verified, profile_for_user, service_ids_for_provider
+    from app.services.catalogue import get_provider_menu
+
+    profile = await profile_for_user(db, current_user.id)
+    services = await service_ids_for_provider(db, current_user.id)
+    menu = (await get_provider_menu(db, current_user.id))["prices"]
+    return {
+        "email_verified": bool(current_user.email_verified),
+        "kyc_status": profile.kyc_status if profile else "NOT_STARTED",
+        "verified": is_verified(profile),
+        "service_area": profile.service_area if profile else None,
+        "bio": profile.bio if profile else None,
+        "service_count": len(services),
+        "menu_count": len(menu),
+        "ready_for_jobs": bool(current_user.email_verified and is_verified(profile) and services),
+    }
+
+
+@router.put("/onboarding")
+async def save_onboarding(
+    body: OnboardingBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_provider),
+):
+    from app.services.provider_setup import attach_domain_services, seed_menu_for_domains
+
+    result = await db.execute(select(ProviderProfile).where(ProviderProfile.user_id == current_user.id))
+    profile = result.scalar_one_or_none()
+    if not profile:
+        profile = ProviderProfile(user_id=current_user.id, kyc_status="NOT_STARTED")
+        db.add(profile)
+    if body.bio is not None:
+        profile.bio = body.bio
+    if body.service_area is not None:
+        profile.service_area = body.service_area
+    if body.phone:
+        current_user.phone = body.phone
+    await db.commit()
+    attached = await attach_domain_services(db, current_user.id, body.domains) if body.domains else []
+    menu = await seed_menu_for_domains(db, current_user.id, body.domains) if body.domains else {"prices": {}}
+    return {
+        "service_ids": attached,
+        "menu": menu,
+        "service_area": profile.service_area,
+        "kyc_status": profile.kyc_status,
+    }
+
+
 @router.get("/menu")
 async def get_menu(
     db: AsyncSession = Depends(get_db),
@@ -260,7 +332,16 @@ async def put_menu(
     from app.services.catalogue import get_catalogue, save_provider_menu, validate_menu_prices
     try:
         prices = validate_menu_prices(await get_catalogue(db), body.prices)
-        return await save_provider_menu(db, current_user.id, prices)
+        saved = await save_provider_menu(db, current_user.id, prices)
+        from app.services.provider_setup import attach_domain_services
+        domains = []
+        if any(not str(key).startswith("car:") for key in prices):
+            domains.append("cosmetic")
+        if any(str(key).startswith("car:") for key in prices):
+            domains.append("car")
+        if domains:
+            await attach_domain_services(db, current_user.id, domains)
+        return saved
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -283,11 +364,12 @@ async def get_available_jobs(
     """Get available job requests for provider"""
     bookings = await eligible_requests(db, current_user.id)
     menu = (await get_provider_menu(db, current_user.id))["prices"]
+    catalogue = await get_catalogue(db)
     jobs = []
     for booking in bookings:
         details = booking.booking_details or {}
         key = details.get("service_key")
-        if key and key not in menu:
+        if menu and key and key not in menu:
             continue
         service = await db.get(Service, booking.service_id)
         category = await db.get(ServiceCategory, booking.category_id)
@@ -302,7 +384,7 @@ async def get_available_jobs(
             category_key = "grooming"
         jobs.append({
             "id": booking.id,
-            "title": details.get("service_key") or (service.name if service else "Service request"),
+            "title": booking_label(catalogue, details, service.name if service else "Service request"),
             "menu_item": details.get("service_key") or details.get("clean_type") or details.get("package"),
             "category": category_key,
             "area": booking.requested_address or "",
@@ -331,7 +413,7 @@ async def accept_menu_job(
         raise HTTPException(status_code=400, detail="This request was sent to someone else")
     key = details.get("service_key")
     menu = (await get_provider_menu(db, current_user.id))["prices"]
-    if key and key not in menu:
+    if menu and key and key not in menu:
         raise HTTPException(status_code=400, detail="That item is not on your menu")
     booking.provider_id = current_user.id
     booking.status = BookingStatus.ACCEPTED_BY_PROVIDER
@@ -346,8 +428,6 @@ async def get_appointments(
     current_user: User = Depends(get_current_provider)
 ):
     """Get provider's active appointments"""
-    from sqlalchemy.orm import joinedload
-    
     result = await db.execute(
         select(Booking)
         .where(
@@ -361,9 +441,9 @@ async def get_appointments(
             ]))
         )
         .order_by(Booking.requested_date)
-        .options(joinedload(Booking.customer_id))
     )
-    bookings = result.unique().scalars().all()
+    bookings = result.scalars().all()
+    catalogue = await get_catalogue(db)
 
     appointments = []
     for b in bookings:
@@ -382,7 +462,7 @@ async def get_appointments(
         
         appointments.append({
             "id": b.id,
-            "serviceName": service.name if service else b.booking_details,
+            "serviceName": booking_label(catalogue, b.booking_details, service.name if service else "Service request"),
             "category": "grooming",
             "clientName": f"{customer.first_name} {customer.last_name}" if customer else "Unknown",
             "dateISO": b.requested_date.isoformat() if b.requested_date else None,
@@ -400,7 +480,6 @@ async def get_job_history(
     current_user: User = Depends(get_current_provider)
 ):
     """Get provider's completed jobs"""
-    from sqlalchemy.orm import joinedload
     from app.models.service import Service
     
     result = await db.execute(
@@ -410,6 +489,7 @@ async def get_job_history(
         ).order_by(Booking.updated_at.desc())
     )
     bookings = result.scalars().all()
+    catalogue = await get_catalogue(db)
 
     history = []
     for b in bookings:
@@ -436,7 +516,7 @@ async def get_job_history(
 
         history.append({
             "id": b.id,
-            "serviceName": service.name if service else b.booking_details,
+            "serviceName": booking_label(catalogue, b.booking_details, service.name if service else "Service request"),
             "clientName": f"{customer.first_name} {customer.last_name}" if customer else "Unknown",
             "rating": float(rating.rating) if rating else 0,
             "price": float(b.estimated_price),

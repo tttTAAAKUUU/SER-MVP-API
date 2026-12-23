@@ -22,7 +22,7 @@ from app.core.security import (
 )
 from app.core.config import settings
 from app.core.tokens import new_secret, expiry
-from app.services.email import send_email
+from app.services.email import public_app_url, send_email
 from app.services.referrals import attribute_signup
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -70,7 +70,7 @@ async def _issue_verification(db, user: User) -> None:
         user.email,
         "email_verification",
         name=user.first_name,
-        url=f"{settings.frontend_url}/verify-email?token={raw}",
+        url=f"{public_app_url(user.role.value)}/verify-email?token={raw}",
     )
 
 
@@ -260,7 +260,7 @@ async def register(
     if user_role == UserRole.CUSTOMER:
         db.add(CustomerProfile(user_id=user.id))
     elif user_role == UserRole.PROVIDER:
-        db.add(ProviderProfile(user_id=user.id, kyc_status="NOT_STARTED"))
+        db.add(ProviderProfile(user_id=user.id, kyc_status="NOT_STARTED", bio=payload.bio))
     elif user_role == UserRole.DRIVER:
         db.add(DriverProfile(user_id=user.id, verification_status="PENDING", service_areas=[]))
     else:
@@ -299,7 +299,7 @@ async def register(
                 name=employee.first_name,
                 business_name=business.name,
                 role_name=employee.role or "employee",
-                url=f"{settings.frontend_url}/invite/{raw}",
+                url=f"{public_app_url('BUSINESS')}/invite/{raw}",
             )
 
     await attribute_signup(db, user, payload.referral_code)
@@ -312,7 +312,7 @@ async def register(
         user.email,
         "email_verification",
         name=user.first_name,
-        url=f"{settings.frontend_url}/verify-email?token={raw}",
+        url=f"{public_app_url(user.role.value)}/verify-email?token={raw}",
     )
     if user_role == UserRole.PROVIDER:
         await send_email(db, user.email, "provider_registration", name=user.first_name)
