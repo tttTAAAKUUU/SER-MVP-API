@@ -1,4 +1,4 @@
-"""Internal SIR administration"""
+"""Internal SER administration"""
 from __future__ import annotations
 
 import secrets

@@ -4,6 +4,8 @@ from pydantic_settings import BaseSettings
 from typing import Optional
 
 LIVE_SITE = "https://ser-pi-eight.vercel.app"
+LIVE_DASHBOARD = "https://ser-dashboard.vercel.app"
+LIVE_STORE = "https://ser-store-portal.vercel.app"
 
 
 class Settings(BaseSettings):
@@ -20,7 +22,7 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
 
     # App
-    app_name: str = "SIR"
+    app_name: str = "SER"
     debug: bool = False
     api_version: str = "v1"
 
@@ -31,11 +33,13 @@ class Settings(BaseSettings):
     ]
 
     # Admin bootstrap. Leave password empty to skip auto-creation.
-    admin_email: str = "admin@sir.local"
+    admin_email: str = "admin@ser.local"
     admin_password: str = ""
 
     # Public app URL used in email links. Localhost is the dev default and is not a link a customer can open.
     frontend_url: str = LIVE_SITE
+    dashboard_url: str = LIVE_DASHBOARD
+    store_portal_url: str = LIVE_STORE
 
     @field_validator("frontend_url")
     @classmethod
@@ -46,12 +50,32 @@ class Settings(BaseSettings):
         if not cleaned.startswith("http"):
             return f"https://{cleaned}"
         return cleaned
+
+    @field_validator("dashboard_url")
+    @classmethod
+    def use_live_dashboard(cls, value: str) -> str:
+        cleaned = (value or "").strip().rstrip("/")
+        if not cleaned or "localhost" in cleaned or "127.0.0.1" in cleaned:
+            return LIVE_DASHBOARD
+        if not cleaned.startswith("http"):
+            return f"https://{cleaned}"
+        return cleaned
+
+    @field_validator("store_portal_url")
+    @classmethod
+    def use_live_store(cls, value: str) -> str:
+        cleaned = (value or "").strip().rstrip("/")
+        if not cleaned or "localhost" in cleaned or "127.0.0.1" in cleaned:
+            return LIVE_STORE
+        if not cleaned.startswith("http"):
+            return f"https://{cleaned}"
+        return cleaned
     invitation_expire_hours: int = 168
     dispute_window_hours: int = 48
 
     # Email (Resend)
     resend_api_key: str = ""
-    email_from: str = "SIR <onboarding@resend.dev>"
+    email_from: str = "SER <onboarding@resend.dev>"
 
     # Google Identity Services
     google_client_id: str = ""

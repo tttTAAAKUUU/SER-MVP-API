@@ -145,7 +145,7 @@ async def create_booking(
         requested_latitude=request.requested_latitude,
         requested_longitude=request.requested_longitude,
         requested_address=request.requested_address,
-        requested_date=request.requested_date,
+        requested_date=request.requested_date.replace(tzinfo=None) if request.requested_date.tzinfo else request.requested_date,
         requested_time=request.requested_time,
         estimated_price=str(job_price),
         commission_amount=str(pricing_result.commission_amount),
@@ -220,6 +220,7 @@ def _participant(user: User, booking: Booking) -> bool:
 
 
 PROVIDER_TRANSITIONS = {
+    "ACCEPTED_BY_PROVIDER": {"ON_MY_WAY", "CANCELLED"},
     "CUSTOMER_SELECTED": {"ON_MY_WAY", "CANCELLED"},
     "ON_MY_WAY": {"AT_LOCATION", "CANCELLED"},
     "AT_LOCATION": {"IN_PROGRESS", "CANCELLED"},

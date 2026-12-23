@@ -64,7 +64,7 @@ class PaymentService:
         provider_gross_cents = to_cents(booking.provider_gross or "0")
         amount_cents = max(service_cents + fee_cents - discount_cents, 0)
         caps = self.capabilities()
-        reference = f"SIR-{booking.id}-{uuid.uuid4().hex[:10]}"
+        reference = f"SER-{booking.id}-{uuid.uuid4().hex[:10]}"
         payment = Payment(
             booking_id=booking.id,
             provider=caps["provider"],

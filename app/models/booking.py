@@ -56,7 +56,7 @@ class Booking(Base):
     
     # Pricing
     estimated_price = Column(String, nullable=False)  # Total price (calculated or provided estimate)
-    commission_amount = Column(String, nullable=False)  # SIR commission (18% of final_price after bid selection)
+    commission_amount = Column(String, nullable=False)  # SER commission (18% of final_price after bid selection)
     provider_gross = Column(String, nullable=False)  # Provider earnings
     commission_percent = Column(String, default="15")  # For flexibility
     final_price = Column(String, nullable=True)  # Final price after provider selected (for bid services)

@@ -75,7 +75,7 @@ def test_taper_fade_uses_menu_or_provider_price():
         pricing_engine.calculate_price(
             "PROVIDER_DEFINED", {"service_key": "taper_fade"}, category_name="Cosmetic", provider_price="10"
         )
-        raise AssertionError("a price outside the SIR limit should be rejected")
+        raise AssertionError("a price outside the SER limit should be rejected")
     except ValueError:
         pass
 

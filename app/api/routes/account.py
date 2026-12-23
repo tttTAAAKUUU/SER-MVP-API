@@ -21,7 +21,7 @@ from app.models.customer import CustomerProfile
 from app.models.ops import AuthToken
 from app.models.provider import ProviderProfile
 from app.models.user import User, UserRole
-from app.services.email import send_email
+from app.services.email import public_app_url, send_email
 from app.services.referrals import attribute_signup
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -77,7 +77,26 @@ async def forgot_password(body: EmailBody, request: Request, db: AsyncSession = 
         raw, hashed = new_secret()
         db.add(AuthToken(user_id=user.id, purpose="reset", token_hash=hashed, expires_at=expiry(1)))
         await db.commit()
-        await send_email(db, user.email, "password_reset", name=user.first_name, url=f"{settings.frontend_url}/reset-password?token={raw}")
+        await send_email(db, user.email, "password_reset", name=user.first_name, url=f"{public_app_url(user.role.value)}/reset-password?token={raw}")
+    return {"ok": True}
+
+
+@router.post("/resend-verification")
+async def resend_verification(body: EmailBody, request: Request, db: AsyncSession = Depends(get_db)):
+    _limit(request, "resend", 5)
+    result = await db.execute(select(User).where(User.email == str(body.email).lower()))
+    user = result.scalar_one_or_none()
+    if user and not user.email_verified:
+        raw, hashed = new_secret()
+        db.add(AuthToken(user_id=user.id, purpose="verify", token_hash=hashed, expires_at=expiry(24)))
+        await db.commit()
+        await send_email(
+            db,
+            user.email,
+            "email_verification",
+            name=user.first_name,
+            url=f"{public_app_url(user.role.value)}/verify-email?token={raw}",
+        )
     return {"ok": True}
 
 
