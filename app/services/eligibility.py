@@ -5,18 +5,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.models.booking import BidStatus, Booking
-from app.models.provider import ProviderProfile, ProviderService, VerificationStatus
+from app.models.provider import ProviderProfile, ProviderService
 from app.services.request_matching import request_matcher
 
 
 def is_verified(profile: Optional[ProviderProfile]) -> bool:
-    if not profile:
-        return False
-    if (profile.kyc_status or "") == "VERIFIED":
-        return True
-    status = profile.verification_status
-    value = status.value if isinstance(status, VerificationStatus) else status
-    return value == "VERIFIED"
+    """KYC review is paused. A provider profile is enough to see and accept matching jobs."""
+    return bool(profile)
 
 
 async def profile_for_user(db: AsyncSession, user_id: int) -> Optional[ProviderProfile]:

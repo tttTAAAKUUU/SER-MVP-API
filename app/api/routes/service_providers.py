@@ -280,7 +280,7 @@ async def get_onboarding(
         "bio": profile.bio if profile else None,
         "service_count": len(services),
         "menu_count": len(menu),
-        "ready_for_jobs": bool(current_user.email_verified and is_verified(profile) and services),
+        "ready_for_jobs": bool(current_user.email_verified and profile and services),
     }
 
 

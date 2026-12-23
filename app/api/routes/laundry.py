@@ -64,6 +64,8 @@ class SettingsBody(BaseModel):
     laundry_prices: Optional[dict] = None
     working_hours: Optional[dict] = None
     location: Optional[str] = None
+    laundry_latitude: Optional[str] = None
+    laundry_longitude: Optional[str] = None
 
 
 class RateBody(BaseModel):
@@ -75,7 +77,11 @@ def _order_out(order: LaundryOrder, partner_view: bool = False) -> dict:
         "id": order.id,
         "status": order.status,
         "collection_address": order.collection_address,
+        "collection_latitude": order.collection_latitude,
+        "collection_longitude": order.collection_longitude,
         "laundromat_address": order.laundromat_address,
+        "laundromat_latitude": order.laundromat_latitude,
+        "laundromat_longitude": order.laundromat_longitude,
         "bag_count": order.bag_count,
         "shoe_pair_count": order.shoe_pair_count,
         "item_notes": order.item_notes,
@@ -136,7 +142,7 @@ async def become_partner(body: PartnerBody, user: User = Depends(require_roles("
     if not shop:
         raise HTTPException(status_code=404, detail="Business not found")
     shop.is_laundry_partner = True
-    shop.laundry_approved = False
+    shop.laundry_approved = True
     if body.location:
         shop.location = body.location
     if body.laundry_latitude:
@@ -144,7 +150,7 @@ async def become_partner(body: PartnerBody, user: User = Depends(require_roles("
     if body.laundry_longitude:
         shop.laundry_longitude = body.laundry_longitude
     await db.commit()
-    return {"id": shop.id, "is_laundry_partner": True, "laundry_approved": False, "location": shop.location}
+    return {"id": shop.id, "is_laundry_partner": True, "laundry_approved": True, "location": shop.location}
 
 
 @router.post("/orders")
@@ -316,8 +322,8 @@ async def partner_overview(user: User = Depends(require_roles("BUSINESS", "EMPLO
         "acceptance_rate": None if not rows else round(100 * sum(1 for row in rows if row.status != LaundryOrderStatus.CANCELLED.value) / len(rows), 1),
         "completion_rate": None if not rows else round(100 * len(completed) / len(rows), 1),
         "average_rating": None if not rated else round(sum(rated) / len(rated), 1),
-        "revenue": None,
-        "revenue_note": "Revenue is shown only when live payment records exist.",
+        "revenue": f"{sum(float(row.agreed_price or 0) for row in completed):.2f}",
+        "revenue_note": "Completed laundry order totals.",
         "laundry_approved": bool(shop.laundry_approved),
         "daily_capacity": shop.laundry_daily_capacity,
         "turnaround_hours": shop.laundry_turnaround_hours,
@@ -336,7 +342,10 @@ async def partner_settings(user: User = Depends(require_roles("BUSINESS", "EMPLO
         "laundry_prices": shop.laundry_prices or {},
         "working_hours": shop.working_hours or {},
         "location": shop.location,
+        "laundry_latitude": shop.laundry_latitude,
+        "laundry_longitude": shop.laundry_longitude,
         "laundry_approved": bool(shop.laundry_approved),
+        "is_laundry_partner": bool(shop.is_laundry_partner),
     }
 
 
@@ -357,5 +366,9 @@ async def save_partner_settings(body: SettingsBody, user: User = Depends(require
         shop.working_hours = body.working_hours
     if body.location:
         shop.location = body.location
+    if body.laundry_latitude:
+        shop.laundry_latitude = body.laundry_latitude
+    if body.laundry_longitude:
+        shop.laundry_longitude = body.laundry_longitude
     await db.commit()
     return await partner_settings(user, db)

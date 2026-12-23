@@ -13,7 +13,7 @@ from app.db.database import Base, engine
 from app.db.schema import add_missing_columns
 from app.api.routes import auth, services_new, bookings, providers, bidding, notifications, job_status, ratings, service_providers
 from app.api.routes import account, business, employees, payments, admin, chat, referrals, pricing
-from app.api.routes import drivers, laundry
+from app.api.routes import drivers, laundry, places
 
 
 @asynccontextmanager
@@ -100,6 +100,7 @@ app.include_router(referrals.router)
 app.include_router(pricing.router)
 app.include_router(drivers.router)
 app.include_router(laundry.router)
+app.include_router(places.router)
 
 
 @app.exception_handler(HTTPException)

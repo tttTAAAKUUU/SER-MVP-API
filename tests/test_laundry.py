@@ -47,13 +47,18 @@ async def test_laundry_price_uses_bag_size_and_specialist_needs_quote(client):
     await _accept(client, shop, quoted.json()["id"])
 
 
-async def test_unapproved_partner_is_hidden_and_refresh_works(client):
+async def test_onboarded_partner_is_listed_and_refresh_works(client):
     await register(client, "hidden@example.com", role="BUSINESS", business_name="Hidden Hub", business_location="Bryanston")
     await verify_email("hidden@example.com")
     token = (await client.post("/auth/login", json={"email": "hidden@example.com", "password": "password123"})).json()
-    await client.post("/api/laundry/partner", json={"location": "Bryanston"}, headers=auth(token["access_token"]))
+    applied = await client.post("/api/laundry/partner", json={"location": "Bryanston"}, headers=auth(token["access_token"]))
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["laundry_approved"] is True
     partners = await client.get("/api/laundry/partners")
-    assert partners.json() == []
+    assert any(row["name"] == "Hidden Hub" for row in partners.json())
+    overview = await client.get("/api/laundry/partner/overview", headers=auth(token["access_token"]))
+    assert overview.status_code == 200
+    assert overview.json()["revenue"] == "0.00"
     refreshed = await client.post("/auth/refresh", json={"refresh_token": token["refresh_token"]})
     assert refreshed.status_code == 200
     assert refreshed.json()["access_token"]

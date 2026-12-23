@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from app.models.service import PricingType
 from tests.conftest import auth
-from tests.helpers import catalog, make_admin, register, verify_email
+from tests.helpers import catalog, register, verify_email
 
 
 async def test_provider_onboarding_sees_and_accepts_hair_request(client):
@@ -24,18 +24,6 @@ async def test_provider_onboarding_sees_and_accepts_hair_request(client):
     }, headers=auth(provider["access_token"]))
     assert saved.status_code == 200, saved.text
     assert saved.json()["service_ids"]
-
-    started = await client.post("/kyc/start", json={"consent": True}, headers=auth(provider["access_token"]))
-    assert started.status_code == 200, started.text
-
-    await make_admin("hair-admin@example.com")
-    admin = (await client.post("/auth/login", json={"email": "hair-admin@example.com", "password": "password123"})).json()
-    decided = await client.post(
-        f"/api/admin/providers/{provider['user']['id']}/kyc",
-        json={"status": "VERIFIED"},
-        headers=auth(admin["access_token"]),
-    )
-    assert decided.status_code == 200, decided.text
 
     booking = await client.post("/bookings/", json={
         "service_id": service_id,
