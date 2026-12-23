@@ -251,6 +251,28 @@ LAUNCH_CATALOGUE: dict[str, Any] = {
         ],
         "mobile_groups": ["makeup"],
     },
+    "laundry": {
+        "bags": [
+            {"key": "small", "name": "Small bag up to 5kg", "price": "120", "max_kg": "5"},
+            {"key": "standard", "name": "Standard bag up to 8kg", "price": "180", "max_kg": "8"},
+            {"key": "large", "name": "Large bag up to 12kg", "price": "250", "max_kg": "12"},
+        ],
+        "extra_kg": "25",
+        "includes": "Wash, dry, fold and basic sorting.",
+        "addons": [
+            {"key": "ironing", "name": "Ironing", "price": "60", "per": "bag"},
+            {"key": "express", "name": "Express", "price": "80", "per": "order"},
+            {"key": "delicate", "name": "Delicate", "price": "40", "per": "from"},
+            {"key": "bedding", "name": "Bedding", "price": None, "per": "quote"},
+            {"key": "stain", "name": "Stain treatment", "price": "40", "per": "from"},
+        ],
+        "shoes": [
+            {"key": "light", "name": "Light clean", "price": "100"},
+            {"key": "moderate", "name": "Moderate clean", "price": "150"},
+            {"key": "heavy", "name": "Heavy clean", "price": "220"},
+            {"key": "premium", "name": "Premium / specialist", "price": "250", "quote": True},
+        ],
+    },
 }
 
 
@@ -266,6 +288,8 @@ async def get_catalogue(db: AsyncSession) -> dict:
     data = json.loads(row.value)
     data.setdefault("version", 1)
     data.setdefault("currency", "ZAR")
+    if "laundry" not in data:
+        data["laundry"] = launch_catalogue()["laundry"]
     return data
 
 
@@ -283,6 +307,8 @@ async def save_catalogue(db: AsyncSession, incoming: dict) -> dict:
     if row:
         version = int(json.loads(row.value).get("version") or 1) + 1
     saved = copy.deepcopy(incoming)
+    if "laundry" not in saved:
+        saved["laundry"] = launch_catalogue()["laundry"]
     saved["version"] = version
     saved["currency"] = "ZAR"
     payload = json.dumps(saved)

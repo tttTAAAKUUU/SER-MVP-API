@@ -17,6 +17,7 @@ from app.core.tokens import hash_secret
 from app.db.database import get_db
 from app.models.booking import Booking
 from app.models.business import Business, BusinessEmployee, EmployeeInvitation
+from app.models.driver import LaundryOrder
 from app.models.user import User, UserRole
 from app.services.email import send_email
 
@@ -102,6 +103,10 @@ async def employee_home(user: User = Depends(require_roles("EMPLOYEE")), db: Asy
         "assigned_bookings": [_brief(booking) for booking in bookings],
         "upcoming": [_brief(booking) for booking in bookings if str(getattr(booking.status, "value", booking.status)) != "COMPLETED"],
         "completed_jobs": len(completed),
+        "laundry_orders": [
+            {"id": row.id, "status": row.status, "bag_count": row.bag_count, "shoe_pair_count": row.shoe_pair_count, "collection_address": row.collection_address}
+            for row in (await db.execute(select(LaundryOrder).where(LaundryOrder.laundromat_id == member.business_id).order_by(LaundryOrder.created_at.desc()).limit(50))).scalars().all()
+        ] if business and business.is_laundry_partner else [],
     }
 
 

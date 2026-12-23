@@ -13,6 +13,10 @@ from app.models.payment import Payment, PaymentEvent, Refund, Dispute, Payout
 from app.models.referral import Influencer, ReferralAttribution, ReferralCommission
 from app.models.chat import Conversation, Message
 from app.models.ops import EmailLog, AuditLog, AuthToken, PlatformSetting, ScreeningRecord, SavedAddress
+from app.models.driver import (
+    DriverProfile, LaundryOrder, DeliveryJob, JobAssignment, JobStatusHistory,
+    DeliveryEvidence, DriverEarning,
+)
 
 __all__ = [
     "User",
@@ -52,4 +56,11 @@ __all__ = [
     "PlatformSetting",
     "ScreeningRecord",
     "SavedAddress",
+    "DriverProfile",
+    "LaundryOrder",
+    "DeliveryJob",
+    "JobAssignment",
+    "JobStatusHistory",
+    "DeliveryEvidence",
+    "DriverEarning",
 ]

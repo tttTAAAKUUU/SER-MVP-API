@@ -163,7 +163,7 @@ async def invite_employee(
         last_name=body.last_name,
         phone=body.phone,
         role_name=body.role_name,
-        permissions=body.permissions,
+        permissions=["view_bookings"] if (body.role_name or "").strip().lower() in {"staff", "employee"} else (body.permissions or ["view_bookings", "update_status"]),
         token_hash=hashed,
         expires_at=expiry(settings.invitation_expire_hours),
         invited_by=user.id,

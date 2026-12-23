@@ -81,7 +81,7 @@ async def directory(db: AsyncSession = Depends(get_db)):
             "name": business.name,
             "location": business.location or "South Africa",
             "rating": business.average_rating or "0.0",
-            "tag": business.kyb_status or "BUSINESS",
+            "tag": "Laundry" if business.is_laundry_partner and business.laundry_approved else (business.kyb_status or "BUSINESS"),
             "image": business.logo_url,
             "description": business.description or "",
             "offersHomeService": True,

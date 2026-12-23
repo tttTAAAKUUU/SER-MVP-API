@@ -12,6 +12,7 @@ class UserRole(str, enum.Enum):
     PROVIDER = "PROVIDER"
     BUSINESS = "BUSINESS"
     EMPLOYEE = "EMPLOYEE"
+    DRIVER = "DRIVER"
     ADMIN = "ADMIN"
 
 

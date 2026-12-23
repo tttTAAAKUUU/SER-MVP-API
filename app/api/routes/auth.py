@@ -11,7 +11,9 @@ from app.models.user import User, UserRole
 from app.models.customer import CustomerProfile
 from app.models.provider import ProviderProfile
 from app.models.business import Business, EmployeeInvitation
+from app.models.driver import DriverProfile
 from app.models.ops import AuthToken
+from pydantic import BaseModel
 from app.schemas.auth import (
     CustomerSignupRequest, ProviderSignupRequest, LoginRequest, TokenResponse, UserResponse, RegisterRequest
 )
@@ -235,8 +237,13 @@ async def register(
         first_name = payload.owner_first_name or payload.first_name or "Business"
         last_name = payload.owner_last_name or payload.last_name or ""
         phone = payload.owner_phone or payload.phone or ""
+    elif role_upper == "DRIVER":
+        user_role = UserRole.DRIVER
+        first_name = payload.first_name or "Driver"
+        last_name = payload.last_name or ""
+        phone = payload.phone or ""
     else:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role. Must be CUSTOMER, PROVIDER, or BUSINESS")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role. Must be CUSTOMER, PROVIDER, BUSINESS, or DRIVER")
 
     user = User(
         email=email,
@@ -254,6 +261,8 @@ async def register(
         db.add(CustomerProfile(user_id=user.id))
     elif user_role == UserRole.PROVIDER:
         db.add(ProviderProfile(user_id=user.id, kyc_status="NOT_STARTED"))
+    elif user_role == UserRole.DRIVER:
+        db.add(DriverProfile(user_id=user.id, verification_status="PENDING", service_areas=[]))
     else:
         business = Business(
             owner_user_id=user.id,
@@ -309,6 +318,23 @@ async def register(
         await send_email(db, user.email, "provider_registration", name=user.first_name)
     elif user_role == UserRole.BUSINESS:
         await send_email(db, user.email, "business_registration", name=user.first_name, business_name=payload.business_name or "")
+    elif user_role == UserRole.DRIVER:
+        await send_email(db, user.email, "driver_registration", name=user.first_name)
+    return _tokens(user)
+
+
+class RefreshBody(BaseModel):
+    refresh_token: str
+
+
+@router.post("/refresh", response_model=TokenResponse)
+async def refresh(body: RefreshBody, db: AsyncSession = Depends(get_db)):
+    token_data = decode_token(body.refresh_token)
+    if not token_data:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    user = await db.get(User, int(token_data.sub))
+    if not user or user.is_suspended or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     return _tokens(user)
 
 

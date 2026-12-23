@@ -19,7 +19,9 @@ from app.models.ops import AuditLog, PlatformSetting
 from app.models.payment import Payment
 from app.models.provider import ProviderProfile
 from app.models.referral import Influencer
+from app.models.driver import DeliveryJob, DriverProfile
 from app.models.user import User, UserRole
+from app.services.delivery import assign_job
 from app.services.catalogue import get_catalogue, save_catalogue
 from app.services.email import send_email
 from app.services.payments import payment_service
@@ -47,6 +49,11 @@ class InfluencerBody(BaseModel):
 
 class RefundBody(BaseModel):
     amount_cents: int
+    reason: str
+
+
+class ReassignBody(BaseModel):
+    driver_id: int
     reason: str
 
 
@@ -102,6 +109,77 @@ async def decide_kyc(user_id: int, body: KycDecision, actor: User = Depends(requ
         template = "kyc_approved" if body.status == "VERIFIED" else "kyc_rejected"
         await send_email(db, provider.email, template, name=provider.first_name, reason=body.notes or "See your dashboard to resubmit.")
     return {"kyc_status": profile.kyc_status}
+
+
+@router.get("/drivers")
+async def drivers(user: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(DriverProfile).limit(200))
+    return [{
+        "user_id": row.user_id, "verification_status": row.verification_status,
+        "is_available": row.is_available, "service_areas": row.service_areas or [],
+    } for row in result.scalars().all()]
+
+
+@router.post("/drivers/{user_id}/verify")
+async def verify_driver(user_id: int, body: KycDecision, actor: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    allowed = {"VERIFIED", "REJECTED", "SUSPENDED", "PENDING"}
+    if body.status not in allowed:
+        raise HTTPException(status_code=400, detail="Unsupported verification status")
+    result = await db.execute(select(DriverProfile).where(DriverProfile.user_id == user_id))
+    profile = result.scalar_one_or_none()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    profile.verification_status = body.status
+    _audit(db, actor.id, "driver_verification", "driver", user_id, {"status": body.status})
+    await db.commit()
+    return {"verification_status": profile.verification_status}
+
+
+@router.post("/laundry/jobs/{job_id}/reassign")
+async def reassign_job(job_id: int, body: ReassignBody, actor: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    if not body.reason.strip():
+        raise HTTPException(status_code=400, detail="A reassignment reason is required")
+    job = await db.get(DeliveryJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job = await assign_job(db, actor, job, body.driver_id, body.reason.strip(), "REASSIGNED")
+    return {"id": job.id, "driver_id": job.driver_id, "status": job.status}
+
+
+@router.post("/businesses/{business_id}/laundry-partner")
+async def mark_laundry_partner(business_id: int, actor: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    business = await db.get(Business, business_id)
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+    business.is_laundry_partner = True
+    business.laundry_approved = True
+    _audit(db, actor.id, "laundry_partner", "business", business_id)
+    await db.commit()
+    return {"id": business.id, "is_laundry_partner": True, "laundry_approved": True}
+
+
+@router.post("/businesses/{business_id}/laundry-suspend")
+async def suspend_laundry_partner(business_id: int, actor: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    business = await db.get(Business, business_id)
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+    business.laundry_approved = False
+    _audit(db, actor.id, "laundry_suspend", "business", business_id)
+    await db.commit()
+    return {"id": business.id, "laundry_approved": False}
+
+
+@router.get("/laundry/orders")
+async def laundry_orders(user: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    from app.models.driver import LaundryOrder
+    result = await db.execute(select(LaundryOrder).order_by(LaundryOrder.created_at.desc()).limit(200))
+    return [{"id": row.id, "status": row.status, "agreed_price": row.agreed_price, "laundromat_id": row.laundromat_id} for row in result.scalars().all()]
+
+
+@router.get("/laundry/partners")
+async def laundry_partners(user: User = Depends(require_roles("ADMIN")), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Business).where(Business.is_laundry_partner == True))
+    return [{"id": row.id, "name": row.name, "laundry_approved": bool(row.laundry_approved), "capacity": row.laundry_daily_capacity} for row in result.scalars().all()]
 
 
 @router.get("/businesses")
